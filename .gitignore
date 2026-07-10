@@ -18,3 +18,6 @@ dist/
 
 # Claude Code 本地配置(工具用,不属于 app)
 .claude/
+
+# 本地笔记/面试稿等,不上传
+docs/

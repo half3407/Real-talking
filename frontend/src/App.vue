@@ -12,18 +12,14 @@ const model = computed(() =>
   modelSelect.value === '__custom__' ? customModel.value.trim() : modelSelect.value
 )
 
-// 人格:页面加载时从后端拉列表。selectedIds 是"有序"的——点击顺序 = 发言顺序
+// 人格:页面加载时从后端拉列表。点击卡片 = 请这位发言(不再多选排队)
 const personas = ref([])           // [{ id, name, emoji }]
-const selectedIds = ref([])        // 例如 ['gentle', 'feng']
+// 自「上一条用户消息」以来,各人格被点名次数;>1 时追加「继续深入」指令
+const speakCountSinceUser = ref({})  // { gentle: 2, rational: 1 }
+const lastRequestedId = ref(null)    // 最近请过谁,卡片高亮用
 
-function togglePersona(id) {
-  if (loading.value) return        // 一轮对话进行中,先别改选择
-  const i = selectedIds.value.indexOf(id)
-  if (i === -1) selectedIds.value.push(id)   // 没选过 → 加到队尾(最后发言)
-  else selectedIds.value.splice(i, 1)        // 已选 → 取消
-}
-function orderOf(id) {             // 这个人格排第几个发言(没选中返回 0)
-  return selectedIds.value.indexOf(id) + 1
+function resetSpeakCounts() {
+  speakCountSinceUser.value = {}
 }
 
 const input = ref('')
@@ -31,6 +27,99 @@ const messages = ref([])      // 当前对话的消息;每条:{ role, content, p
 const loading = ref(false)
 const chatBox = ref(null)
 const stick = ref(true)   // 是否"粘"在底部自动跟随;用户往上翻时变 false
+
+// 空会话点卡片:不调 DeepSeek。intro 留给以后卡片旁展示;聊天气泡只随机一条 lines(每人 10 条)
+const LOCAL_OPENERS = {
+  gentle: {
+    // Yuzuha · 十六岁、步行街糕点店
+    intro: '我是 Yuzuha，十六岁，常在家附近步行街的糕点店帮忙。说话软软的，想先听你把心里话写下来。',
+    lines: [
+      '嗯嗯，我在这里哦。今天心里装了什么，想慢慢说给我听吗？不用一次讲完，想到哪写到哪就好呀。',
+      '你好呀。店里刚出炉的味道好像还在——我也可以安安静静陪你坐一会儿。有想说的写下来，写完再点我。',
+      '没关系哦，不知道从哪开口也很正常。先写一句「我今天有点累」也完全可以。我在听呢。',
+      'Yuzuha 在哦。你要是愿意，就像跟邻家朋友讲今天发生的事一样，写给我看吧。',
+      '外面步行街好热闹，这里可以安静一点。你想从哪一段开始写都可以，我不会催你。',
+      '如果现在只想吐槽一点点，也没关系。先丢一行字上来，我们再一点点展开，好不好？',
+      '你不用把自己讲得很完整。碎片、情绪、名字记不清的人……写下来就行，Yuzuha 会接着听。',
+      '嗯，我在。写完日记再点我一次，我会认真看完再回你，不着急给大道理哦。',
+      '有时候心里乱，是因为话还堵着。先让它们跑到纸上（屏幕上）吧，我在这边等你。',
+      '嗨。今天有没有一件小事，让你开心或难受了一下？写给我，我们从那件小事聊起也很好呀。',
+    ],
+  },
+  rational: {
+    // Dr. Vito · 心理动力学医生
+    intro: '我是 Dr. Vito，心理动力学取向。少鸡汤，多看结构；建议会尽量小而可执行。',
+    lines: [
+      '你好。你可以先像写病历一样，把最近困扰你的事摊开——不必工整。写完再点我，我们从「你怎么了」开始看。',
+      '我在。不急着给结论。请先用你自己的话，描述一件具体的事，或一种反复出现的感受。',
+      '空白也没关系，说明你还在组织语言。把想到的片段丢进来就行。准备好被分析时，再叫我。',
+      '请尽量写「发生了什么」而不是只写「我好难受」。材料越具体，归因越不容易漂。',
+      '你可以按时间线写：起因、你的反应、事后你怎么解释自己。写完点卡片，我再回应。',
+      '若你不确定从哪开口，就写最近一次让你情绪明显波动的场景。细节比形容词更有用。',
+      '我不会先安慰你。先把事实与感受分开写一点——哪怕两三段。写完再点我。',
+      '今天我们从材料开始。请留下：谁、在什么情境、你做了什么、你事后告诉自己什么。',
+      '沉默可以。但分析需要文本。准备好时，把草稿丢进输入框并发送，再点这张卡。',
+      '……我在。你准备好被认真对待时，开始写。不必完美，完整一点就好。',
+    ],
+  },
+  detective: {
+    // Pierce / 代号 X
+    intro: 'Pierce。更在意逻辑、缺口和矛盾；不太接「我好难过」本身——会追诱因。',
+    lines: [
+      '在。先把陈述写清楚：发生了什么、你做了什么、你得到了什么结论。写完点我，我会找缝。',
+      '请注意：空案卷我无事可查。先留下记录——时间线、人物、你省略的「没什么」。',
+      '你现在沉默，本身也可以是线索。若愿意开口，把最想藏起来的那句也写上。然后点我。',
+      '别先总结「我就是不行」。先写可核对的事实：次数、拒绝过什么、答应过什么。',
+      '从最近一次冲突或决定写起。谁说了什么，你怎么回应，结果是什么。材料到位再点名。',
+      '这里存在一种可能：你还没把关键变量写出来。先写，我再判断缺了哪一块。',
+      '我需要前后一致的叙述。自相矛盾没关系——写下来，我正好用来拆。',
+      '「就那样」「没什么」请展开成具体事件。否则我只能问：诱因是什么？',
+      '案卷第一页可以很乱。乱比空白有用。先倾倒，再点卡片。',
+      '准备好了就输入。我会读字，不读气氛。',
+    ],
+  },
+  profit: {
+    // Mercer · 利益顾问
+    intro: 'Mercer。感情我会折算成时间、情绪和机会成本；选项会标收益与风险。',
+    lines: [
+      '说。先把处境当一页简报写下来：你在耗什么、想得到什么。写完点我，我按筹码说话。',
+      '空盘没法报价。先输入你的成本与诉求——混乱也行，我来理。准备好了再点这张卡。',
+      '我不会先哄你。你先把事实摊开，再决定要不要买我的分析。日记写在下面。',
+      '用三条写：沉没成本、当前损耗、你真正想最大化的目标。写完点我。',
+      '人际关系也可以列：对方能给你什么，你在付什么。先列，再谈策略。',
+      '别从「我该不该愧疚」起笔。从「继续下去的收益/风险」起笔。然后点卡片。',
+      '简报不需要漂亮，需要可比较。有数字写数字，没数字写频率和时长。',
+      'A/B 选择还没成形也没关系。先写你卡住的那个决策点。我来标收益与风险。',
+      '时间就是仓位。你最近三周把注意力主要砸在哪了？写清楚再叫我。',
+      '材料齐了点我。我会直接，不会陪你绕情绪的远路。',
+    ],
+  },
+  feng: {
+    // BrotherQiang · 强哥
+    intro: '强哥。走过南闯过北，嘴上带刺，真出事了不会跟你贫。专治想太多和矫情。',
+    lines: [
+      '哟，来了？别站着干愣，有啥糟心事先打字打出来。打完再点哥，哥再损你两句——顺便给实招。',
+      '空着聊天框让我看空气啊？先把事写明白，别整那些虚的。写完点我这张破脸。',
+      '嗐，你要我说吧：嘴笨也行，想到哪写哪。哥又不收挂号费。材料齐了点卡片，咱唠。',
+      '别整文艺腔，先说人话：跟谁掰了、工作咋了、还是自己跟自己较劲？写出来。',
+      '想太多的人我见多了。你先把「你到底卡在哪一步」写清楚，再听哥一句。',
+      '先别问人生意义，问今晚吃啥也行——不过你要聊正事，就把正事打全乎了再点我。',
+      '矫情可以，但得有素材。把经过写上，哥才知道损你哪句、帮你哪步。',
+      '老弟老妹儿，别等灵感。想到一句发一句，发完再点强哥。',
+      '真要哭也行，先写。写完点我；要是大事，哥也不跟你贫。',
+      '听哥的：先输出，再分析。键盘给你，哥在这。',
+    ],
+  },
+}
+
+function pickLocalOpener(personaId) {
+  const pack = LOCAL_OPENERS[personaId]
+  if (!pack || !pack.lines || !pack.lines.length) {
+    return '我在这儿。你可以先把心里话写下来，写完再点我一次，我会认真回你。'
+  }
+  // 气泡里只发邀请语，避免每次重复自我介绍（intro 留给以后 UI）
+  return pack.lines[Math.floor(Math.random() * pack.lines.length)]
+}
 
 // —— 多对话持久化:存一个"对话列表",而不是单段对话 ——
 // 每段对话:{ id, title, updatedAt, messages: [...] };再单独记"当前打开的是哪段"
@@ -82,6 +171,8 @@ function newConversation() {
   saveCurrentId()
   persistConversations()
   stick.value = true
+  resetSpeakCounts()
+  lastRequestedId.value = null
 }
 
 function switchConversation(id) {
@@ -91,6 +182,8 @@ function switchConversation(id) {
   messages.value = conv ? conv.messages : []
   saveCurrentId()
   stick.value = true
+  resetSpeakCounts()
+  lastRequestedId.value = null
   scrollToBottom()
 }
 
@@ -117,11 +210,11 @@ function deleteConversation(id) {
 // 每个人格的气泡底色 —— 想改颜色,改这里就行。
 // 左边是人格 id(和后端 PERSONAS 的 key 一致),右边是颜色(#RRGGBB 十六进制)
 const PERSONA_COLORS = {
-  gentle:    '#fbeaf2',   // 🐰 Tamako
-  rational:  '#fff1e6',   // 👩‍⚕️ Doctor
-  detective: '#eef7e9',   // 🕵️ Detective
-  profit:    '#eaf4ff',   // 💰 Profit
-  feng:      '#eeecff',   // 🧔 Feng
+  gentle:    '#fbeaf2',   // 🐰 Yuzuha
+  rational:  '#fff1e6',   // 👩‍⚕️ Dr. Vito
+  detective: '#eef7e9',   // 🕵️ Pierce
+  profit:    '#eaf4ff',   // 💰 Mercer
+  feng:      '#eeecff',   // 🧔 BrotherQiang
 }
 function personaColor(p) {
   if (!p) return '#ffffff'
@@ -144,6 +237,39 @@ async function scrollToBottom() {
   if (chatBox.value) chatBox.value.scrollTop = chatBox.value.scrollHeight
 }
 
+// 本会话里已经出现过的人格 id(+ 当前要点名的),给后端拼"在座名单"
+function presentIdsFor(personaId) {
+  const ids = new Set()
+  for (const m of messages.value) {
+    if (m.role === 'assistant' && m.persona && m.persona.id) ids.add(m.persona.id)
+  }
+  if (personaId) ids.add(personaId)
+  return [...ids]
+}
+
+function buildTranscript() {
+  return messages.value.map(m => {
+    const who = m.role === 'user' ? '用户' : (m.persona ? m.persona.name : 'AI')
+    return `【${who}】${m.content}`
+  }).join('\n')
+}
+
+function buildPersonaPayload(persona, continueCount) {
+  const speakerName = persona ? persona.name : '你'
+  let content =
+    '下面是这场多人对话的完整记录,每行开头【】里是说话人(【用户】是真正的用户,其余是在场的 AI):\n\n' +
+    buildTranscript() +
+    `\n\n现在轮到你以【${speakerName}】的身份发言。只输出你自己要说的话,` +
+    '不要加名字前缀,不要替"用户"或其他人说话、复述或续写他们的话。'
+  if (continueCount > 1) {
+    content +=
+      `\n\n（补充指令）这是你在本轮用户倾诉之后的第 ${continueCount} 次发言。` +
+      '请基于你上一次的回应继续深入，不要简单重复已说过的安慰或结论；' +
+      '可以追问一个具体细节、推进一层分析，或给出更落地的下一步。只输出你自己的话。'
+  }
+  return [{ role: 'user', content }]
+}
+
 // 让一个人格说一轮:把已标注好的历史发给后端,流式写进第 idx 条消息
 async function streamOnePersona(payload, personaId, idx) {
   try {
@@ -156,7 +282,7 @@ async function streamOnePersona(payload, personaId, idx) {
         base_url: baseUrl,
         model: model.value,
         persona_id: personaId,
-        present_ids: selectedIds.value,   // 本场选中的所有人格,用来生成"在场名单"
+        present_ids: presentIdsFor(personaId),
       }),
     })
     if (!res.ok) throw new Error('后端返回 ' + res.status)
@@ -174,7 +300,7 @@ async function streamOnePersona(payload, personaId, idx) {
   }
 }
 
-// 回车键的处理:Enter 发送,Ctrl+Enter 换行,输入法组字中的回车忽略
+// 回车键的处理:Enter 发送用户日记,Ctrl+Enter 换行,输入法组字中的回车忽略
 function onKeydown(e) {
   if (e.key !== 'Enter' || e.isComposing) return
   if (e.ctrlKey) {                 // Ctrl+Enter → 在光标处插入换行
@@ -186,56 +312,59 @@ function onKeydown(e) {
     return
   }
   if (e.shiftKey) return           // Shift+Enter → 交给默认(也是换行),不拦
-  e.preventDefault()               // 单独的 Enter → 发送
+  e.preventDefault()               // 单独的 Enter → 只记用户消息,不调 AI
   send()
 }
 
+// 只把用户话写进对话(像日记),不调用大模型;并重置各人格的「继续深入」计数
 async function send() {
   const text = input.value.trim()
   if (!text || loading.value) return
-  if (!apiKey.value) { alert('请先在上方填入你的 API key'); return }
-  if (!model.value) { alert('请填写模型名'); return }
-  if (selectedIds.value.length === 0) { alert('请至少选一个人格'); return }
 
   messages.value.push({ role: 'user', content: text })
   input.value = ''
-  loading.value = true
-  stick.value = true            // 用户刚发言,贴回底部跟随
+  resetSpeakCounts()
+  stick.value = true
   await scrollToBottom()
-  saveConversation()            // 立刻存一次,这条消息就丢不了了
+  saveConversation()
+}
+
+// 尚无用户倾诉:本地开场(零 token)。有用户消息后:点谁谁说;同人第 2+ 次加继续深入
+async function requestPersona(personaId) {
+  if (loading.value) return
+  const persona = personas.value.find(p => p.id === personaId)
+  if (!persona) return
+
+  lastRequestedId.value = personaId
+
+  // —— 用户还没写过字:绝不调 DeepSeek,随机本地开场(可反复点换一条) ——
+  const hasUserMessage = messages.value.some(m => m.role === 'user')
+  if (!hasUserMessage) {
+    const content = pickLocalOpener(personaId)
+    messages.value.push({ role: 'assistant', content, persona })
+    stick.value = true
+    await scrollToBottom()
+    saveConversation()
+    return
+  }
+
+  if (!apiKey.value) { alert('请先在上方填入你的 API key'); return }
+  if (!model.value) { alert('请填写模型名'); return }
+
+  const n = (speakCountSinceUser.value[personaId] || 0) + 1
+  speakCountSinceUser.value = { ...speakCountSinceUser.value, [personaId]: n }
+
+  const payload = buildPersonaPayload(persona, n)
+  messages.value.push({ role: 'assistant', content: '', persona })
+  const idx = messages.value.length - 1
+  loading.value = true
+  stick.value = true
+  await scrollToBottom()
 
   try {
-    // 圆桌:被选中的人格按顺序依次回复;后说的人能看到前面所有人(和用户)说的话
-    for (const pid of selectedIds.value) {
-      const persona = personas.value.find(p => p.id === pid)
-
-      // 把整场对话拼成一份"每行都标了说话人"的记录(连用户也标成【用户】),
-      // 末尾明确命令"现在请你以 X 的身份发言"。谁是谁一清二楚,模型就不会
-      // 冒充别的人格、也不会替"用户"续写。
-      const speakerName = persona ? persona.name : '你'
-      const transcript = messages.value.map(m => {
-        const who = m.role === 'user' ? '用户' : (m.persona ? m.persona.name : 'AI')
-        return `【${who}】${m.content}`
-      }).join('\n')
-      const payload = [{
-        role: 'user',
-        content:
-          '下面是这场多人对话的完整记录,每行开头【】里是说话人(【用户】是真正的用户,其余是在场的 AI):\n\n' +
-          transcript +
-          `\n\n现在轮到你以【${speakerName}】的身份发言。只输出你自己要说的话,` +
-          '不要加名字前缀,不要替"用户"或其他人说话、复述或续写他们的话。',
-      }]
-
-      // 放一条空占位(记下是哪个人格),再流式填充
-      messages.value.push({ role: 'assistant', content: '', persona })
-      const idx = messages.value.length - 1
-      if (stick.value) await scrollToBottom()
-
-      await streamOnePersona(payload, pid, idx)   // 等这个人说完,再轮到下一个
-      // 兜底:万一模型仍自作主张加了【名字】前缀,削掉开头那个
-      messages.value[idx].content = messages.value[idx].content.replace(/^\s*【[^】]*】\s*/, '')
-      saveConversation()                          // 每个人格说完都存一次
-    }
+    await streamOnePersona(payload, personaId, idx)
+    messages.value[idx].content = messages.value[idx].content.replace(/^\s*【[^】]*】\s*/, '')
+    saveConversation()
   } finally {
     loading.value = false
   }
@@ -274,11 +403,10 @@ onMounted(async () => {
   if (cur) messages.value = cur.messages
   await scrollToBottom()   // 滚到最新消息(底部)
 
-  // 4) 拉人格列表
+  // 4) 拉人格列表(只用于展示与点名,不再默认勾选排队)
   try {
     const res = await fetch('/api/personas')
     personas.value = await res.json()
-    if (personas.value.length) selectedIds.value = [personas.value[0].id]
   } catch (e) {
     console.error('拉取人格列表失败,后端开了吗?', e)
   }
@@ -331,13 +459,19 @@ onMounted(async () => {
         </div>
       </header>
 
-      <p class="hint">选一个或多个人格(数字 = 发言顺序),它们会依次回应你</p>
+      <p class="hint">先像写日记一样记下想法并发送；再点一位朋友听你说。可再点同一人请他深入；空对话点卡片会本地开场(不耗 token)。</p>
       <div class="personas">
         <button v-for="p in personas" :key="p.id" type="button"
-                :class="['persona-card', { active: selectedIds.includes(p.id) }]"
+                :class="['persona-card', { active: lastRequestedId === p.id }]"
                 :style="{ '--tint': personaColor(p) }"
-                @click="togglePersona(p.id)">
-          <span v-if="orderOf(p.id)" class="order">{{ orderOf(p.id) }}</span>
+                :disabled="loading"
+                :title="!messages.some(m => m.role === 'user')
+                  ? `点 ${p.name}：本地开场，不调用模型`
+                  : (speakCountSinceUser[p.id]
+                    ? `本轮已请 ${speakCountSinceUser[p.id]} 次，再点将请 ${p.name} 继续深入`
+                    : `点 ${p.name} 请他根据当前记录回复`)"
+                @click="requestPersona(p.id)">
+          <span v-if="speakCountSinceUser[p.id]" class="order">{{ speakCountSinceUser[p.id] }}</span>
           <span class="p-emoji">{{ p.emoji }}</span>
           <span class="p-name">{{ p.name }}</span>
         </button>
@@ -346,8 +480,8 @@ onMounted(async () => {
       <div class="chat" ref="chatBox" @scroll="onScroll">
         <div v-if="messages.length === 0" class="hero">
           <div class="hero-orb" aria-hidden="true"></div>
-          <h2 class="hero-title">嗨,我在听 👋</h2>
-          <p class="hero-sub">你可以说真心话，我想我们会一直在。</p>
+          <h2 class="hero-title">我想我们会一直在</h2>
+          <p class="hero-sub">你可以先写下来，再点我们的其中以为。空着点卡片，他们会先自我介绍并请你开口。</p>
         </div>
         <div v-for="(m, i) in messages" :key="i" :class="['row', m.role]">
           <div class="bubble"
@@ -363,7 +497,7 @@ onMounted(async () => {
 
       <form class="composer" @submit.prevent="send">
         <textarea v-model="input" rows="2" :disabled="loading"
-                  placeholder="说点真心话…    Enter 发送 · Ctrl+Enter 换行"
+                  placeholder="写点真心话(可多段)… Enter 记入日记 · 再点上方人格要回复 · Ctrl+Enter 换行"
                   @keydown="onKeydown"></textarea>
         <button class="send-btn" :disabled="loading" :title="loading ? '思考中' : '发送'">
           <span v-if="loading">…</span>
