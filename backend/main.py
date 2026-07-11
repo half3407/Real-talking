@@ -115,9 +115,9 @@ class ChatRequest(BaseModel):
 
 @app.get("/api/personas")
 def list_personas():
-    # 只把"展示用"的信息给前端(id、名字、表情);prompt 是产品核心,留在后端不外泄
+    # 展示用: id/名字/表情/简介;长 prompt 仍只留在服务端
     return [
-        {"id": pid, "name": p["name"], "emoji": p["emoji"]}
+        {"id": pid, "name": p["name"], "emoji": p["emoji"], "desc": p["desc"]}
         for pid, p in PERSONAS.items()
     ]
 

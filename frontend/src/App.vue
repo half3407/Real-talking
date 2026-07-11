@@ -13,10 +13,25 @@ const model = computed(() =>
 )
 
 // 人格:页面加载时从后端拉列表。点击卡片 = 请这位发言(不再多选排队)
-const personas = ref([])           // [{ id, name, emoji }]
+const personas = ref([])           // [{ id, name, emoji, desc }]
 // 自「上一条用户消息」以来,各人格被点名次数;>1 时追加「继续深入」指令
 const speakCountSinceUser = ref({})  // { gentle: 2, rational: 1 }
 const lastRequestedId = ref(null)    // 最近请过谁,卡片高亮用
+
+// 卡片上展示的补充信息(不进 prompt;自我介绍见 LOCAL_OPENERS.intro)
+const PERSONA_META = {
+  gentle:    { title: '糕点店少女', blurb: '共情 · 不评判' },
+  rational:  { title: '心理动力学医生', blurb: '归因 · 微小处方' },
+  detective: { title: '私家侦探', blurb: '抓矛盾 · 追诱因' },
+  profit:    { title: '战略顾问', blurb: '成本 · 收益 · 筹码' },
+  feng:      { title: '过来人', blurb: '大白话 · 先损后帮' },
+}
+function personaMeta(id) {
+  return PERSONA_META[id] || { title: '好友', blurb: '' }
+}
+function personaIntro(id) {
+  return (LOCAL_OPENERS[id] && LOCAL_OPENERS[id].intro) || ''
+}
 
 function resetSpeakCounts() {
   speakCountSinceUser.value = {}
@@ -221,6 +236,14 @@ function personaColor(p) {
   return PERSONA_COLORS[p.id] || '#f0f0f0'   // 没配色的人格用浅灰兜底
 }
 
+// 静态立绘(已回滚帧动画)
+function portraitUrl(personaId, kind = 'card') {
+  return `/personas/${personaId}/${kind}.png`
+}
+function isTalking(personaId) {
+  return loading.value && lastRequestedId.value === personaId
+}
+
 function saveKey() {
   localStorage.setItem('rt_api_key', apiKey.value)
 }
@@ -415,9 +438,11 @@ onMounted(async () => {
 
 <template>
   <div class="app">
-    <!-- 最左:窄图标栏(三种模式 + 头像) -->
+    <!-- 最左:导航栏(logo + 模式 + 头像) -->
     <nav class="rail">
-      <div class="rail-orb" aria-hidden="true"></div>
+      <div class="rail-logo-wrap" title="Real Talking">
+        <img class="rail-logo" src="/logo.png" alt="Real Talking" draggable="false" />
+      </div>
       <button class="rail-btn active" type="button" title="多人格圆桌(当前模式)">💬</button>
       <button class="rail-btn" type="button" disabled title="情景描述 · 即将上线">🎭</button>
       <button class="rail-btn" type="button" disabled title="长线深聊 · 即将上线">🌱</button>
@@ -445,7 +470,9 @@ onMounted(async () => {
     <!-- 右:主聊天面板 -->
     <main class="main">
       <header class="topbar">
-        <div class="brand">Real Talking <span>🗣️</span></div>
+        <div class="brand" title="Real Talking">
+          <img class="brand-logo" src="/logo.png" alt="Real Talking" draggable="false" />
+        </div>
         <div class="settings">
           <input v-model="apiKey" @blur="saveKey" type="password"
                  placeholder="你的 DeepSeek API key(只存在本机)" />
@@ -459,10 +486,10 @@ onMounted(async () => {
         </div>
       </header>
 
-      <p class="hint">先像写日记一样记下想法并发送；再点一位朋友听你说。可再点同一人请他深入；空对话点卡片会本地开场(不耗 token)。</p>
+      <p class="hint">先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场(不耗 token)</p>
       <div class="personas">
         <button v-for="p in personas" :key="p.id" type="button"
-                :class="['persona-card', { active: lastRequestedId === p.id }]"
+                :class="['persona-card', { active: lastRequestedId === p.id, talking: isTalking(p.id) }]"
                 :style="{ '--tint': personaColor(p) }"
                 :disabled="loading"
                 :title="!messages.some(m => m.role === 'user')
@@ -472,22 +499,34 @@ onMounted(async () => {
                     : `点 ${p.name} 请他根据当前记录回复`)"
                 @click="requestPersona(p.id)">
           <span v-if="speakCountSinceUser[p.id]" class="order">{{ speakCountSinceUser[p.id] }}</span>
-          <span class="p-emoji">{{ p.emoji }}</span>
-          <span class="p-name">{{ p.name }}</span>
+          <div class="card-left">
+            <div class="card-portrait">
+              <img class="persona-art" :src="portraitUrl(p.id, 'card')" :alt="p.name"
+                   width="112" height="112" draggable="false" />
+            </div>
+            <div class="p-name">{{ p.name }}</div>
+            <div class="p-tags">{{ personaMeta(p.id).blurb }}</div>
+          </div>
+          <div class="card-body">
+            <p class="p-intro">{{ personaIntro(p.id) }}</p>
+          </div>
         </button>
       </div>
 
       <div class="chat" ref="chatBox" @scroll="onScroll">
         <div v-if="messages.length === 0" class="hero">
-          <div class="hero-orb" aria-hidden="true"></div>
+          <div class="hero-frame" aria-hidden="true">
+            <img class="hero-art" src="/personas/gentle/card.png" alt="" width="80" height="80" draggable="false" />
+          </div>
           <h2 class="hero-title">我想我们会一直在</h2>
-          <p class="hero-sub">你可以先写下来，再点我们的其中以为。空着点卡片，他们会先自我介绍并请你开口。</p>
+          <p class="hero-sub">先写下来，再点一位朋友。空着点卡片，他们会先自我介绍并请你开口。</p>
         </div>
         <div v-for="(m, i) in messages" :key="i" :class="['row', m.role]">
           <div class="bubble"
                :style="m.role === 'assistant' && m.persona ? { background: personaColor(m.persona) } : null">
             <div v-if="m.role === 'assistant' && m.persona" class="who">
-              <span class="who-emoji">{{ m.persona.emoji }}</span>
+              <img class="who-art" :src="portraitUrl(m.persona.id, 'card')"
+                   :alt="m.persona.name" width="40" height="40" draggable="false" />
               <span class="who-name">{{ m.persona.name }}</span>
             </div>
             {{ m.content || '…' }}
@@ -497,7 +536,7 @@ onMounted(async () => {
 
       <form class="composer" @submit.prevent="send">
         <textarea v-model="input" rows="2" :disabled="loading"
-                  placeholder="写点真心话(可多段)… Enter 记入日记 · 再点上方人格要回复 · Ctrl+Enter 换行"
+                  placeholder="写点真心话(可多段)… Enter 记入日记 · 再点卡片要回复 · Ctrl+Enter 换行"
                   @keydown="onKeydown"></textarea>
         <button class="send-btn" :disabled="loading" :title="loading ? '思考中' : '发送'">
           <span v-if="loading">…</span>
@@ -508,123 +547,285 @@ onMounted(async () => {
   </div>
 </template>
 
-<!-- 全局重置:去掉 body 边距,让整页铺满 -->
+<!-- 全局重置 -->
 <style>
 html, body, #app { margin: 0; height: 100%; }
-body { background: #ececef; }
+body { background: #c8b89a; }
 </style>
 
 <style scoped>
 .app, .app * { box-sizing: border-box; }
 .app {
-  /* —— 设计 tokens:想统一改风格,调这里 —— */
-  --bg: #ececef;
-  --panel: #ffffff;
-  --ink: #1d1d22;
-  --muted: #8b8b93;
-  --line: #eeeef0;
-  --accent: #5b7cfa;
-  --accent-soft: #eef2ff;
-  --radius: 22px;
-  --radius-sm: 14px;
-  --shadow: 0 1px 2px rgba(0,0,0,.04), 0 10px 28px rgba(0,0,0,.05);
+  /* 星露谷式木纹 / 羊皮纸 tokens */
+  --bg: #c8b89a;
+  --bg-deep: #a89070;
+  --panel: #f4e8c8;
+  --panel-2: #efe0b8;
+  --ink: #3a2e22;
+  --muted: #7a6a55;
+  --line: #5c4a32;
+  --line-soft: #b8a078;
+  --accent: #3d7a4a;
+  --accent-soft: #d4e8c8;
+  --wood: #6b5344;
+  --wood-dark: #4a3a2e;
+  --radius: 6px;
+  --radius-sm: 4px;
+  --shadow: 4px 4px 0 rgba(58, 46, 34, 0.18);
 
   display: flex;
-  gap: 12px;
+  gap: 10px;
   height: 100vh;
-  padding: 12px;
-  background: var(--bg);
+  padding: 10px;
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(255,255,255,.12), transparent 50%),
+    linear-gradient(180deg, #d4c4a0 0%, var(--bg) 40%, var(--bg-deep) 100%);
   color: var(--ink);
-  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: 15px;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 14.5px;
 }
 
-/* ---- 最左:图标栏 ---- */
-.rail { flex: 0 0 64px; background: var(--panel); border-radius: var(--radius); box-shadow: var(--shadow);
-        display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 0; }
-.rail-orb { width: 30px; height: 30px; border-radius: 50%; margin-bottom: 6px;
-            background: radial-gradient(circle at 32% 30%, #8aa6ff, #5b7cfa 60%, #3550d8); }
-.rail-btn { width: 42px; height: 42px; border: none; border-radius: 14px; background: transparent;
-            cursor: pointer; font-size: 19px; display: flex; align-items: center; justify-content: center;
-            transition: background .15s; }
-.rail-btn:hover:not(:disabled) { background: #f3f4f8; }
-.rail-btn.active { background: var(--ink); }
+/* ---- 左栏(加宽以容纳横版 logo) ---- */
+.rail {
+  flex: 0 0 118px; background: var(--wood); border: 3px solid var(--wood-dark);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 12px 8px 14px;
+}
+.rail-logo-wrap {
+  width: 100%;
+  padding: 6px 4px 8px;
+  border-bottom: 2px solid rgba(42, 32, 24, 0.35);
+  margin-bottom: 2px;
+}
+.rail-logo {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  max-height: 72px;
+  object-fit: contain;
+  object-position: center;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  border-radius: 4px;
+}
+.rail-btn {
+  width: 100%; max-width: 92px; height: 42px; border: 2px solid transparent; border-radius: 4px;
+  background: transparent; cursor: pointer; font-size: 18px;
+  display: flex; align-items: center; justify-content: center;
+}
+.rail-btn:hover:not(:disabled) { background: rgba(255,255,255,.12); }
+.rail-btn.active { background: var(--panel); border-color: #2a2018; }
 .rail-btn:disabled { opacity: .35; cursor: not-allowed; }
 .rail-spacer { flex: 1; }
-.rail-avatar { width: 34px; height: 34px; border-radius: 50%; background: #eef0f4; color: var(--muted);
-               display: flex; align-items: center; justify-content: center; font-size: 13px; }
+.rail-avatar {
+  width: 40px; height: 40px; border-radius: 4px; border: 2px solid #2a2018;
+  background: var(--panel-2); color: var(--muted);
+  display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
+}
 
-/* ---- 中间:对话列表 ---- */
-.sidebar { flex: 0 0 220px; background: var(--panel); border-radius: var(--radius); box-shadow: var(--shadow);
-           padding: 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-.new-btn { display: flex; align-items: center; justify-content: space-between; padding: 11px 14px;
-           border: none; border-radius: var(--radius-sm); background: var(--ink); color: #fff;
-           cursor: pointer; font-size: 14px; font-weight: 500; }
-.new-btn:hover { opacity: .9; }
-.new-btn .plus { font-size: 16px; }
-.conv-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
-.conv-item { display: flex; align-items: center; gap: 6px; padding: 9px 11px; border-radius: 11px;
-             cursor: pointer; font-size: 13.5px; color: #55555c; }
-.conv-item:hover { background: #f5f6f8; }
-.conv-item.active { background: var(--accent-soft); color: var(--ink); }
+/* ---- 侧栏对话列表 ---- */
+.sidebar {
+  flex: 0 0 200px; background: var(--panel); border: 3px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0;
+}
+.new-btn {
+  display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
+  border: 3px solid var(--wood-dark); border-radius: var(--radius-sm);
+  background: var(--wood); color: #f4e8c8; cursor: pointer; font-size: 13.5px; font-weight: 700;
+}
+.new-btn:hover { filter: brightness(1.08); }
+.new-btn .plus { font-size: 15px; }
+.conv-list { display: flex; flex-direction: column; gap: 3px; overflow-y: auto; min-height: 0; }
+.conv-item {
+  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+  border: 2px solid transparent; border-radius: var(--radius-sm);
+  cursor: pointer; font-size: 13px; color: var(--muted);
+}
+.conv-item:hover { background: var(--panel-2); }
+.conv-item.active { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 600; }
 .conv-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-del { border: none; background: transparent; color: #bcbcc4; cursor: pointer; font-size: 17px;
-            line-height: 1; padding: 0 2px; visibility: hidden; }
+.conv-del {
+  border: none; background: transparent; color: var(--line-soft); cursor: pointer;
+  font-size: 16px; line-height: 1; padding: 0 2px; visibility: hidden;
+}
 .conv-item:hover .conv-del { visibility: visible; }
-.conv-del:hover { color: #ec5b5b; }
-.conv-empty { font-size: 12.5px; color: #bcbcc4; text-align: center; margin-top: 16px; }
+.conv-del:hover { color: #b33; }
+.conv-empty { font-size: 12px; color: var(--muted); text-align: center; margin-top: 12px; }
 
-/* ---- 右:主面板 ---- */
-.main { flex: 1; min-width: 0; background: var(--panel); border-radius: var(--radius); box-shadow: var(--shadow);
-        padding: 18px 22px; display: flex; flex-direction: column; min-height: 0; }
-.topbar { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
-.brand { font-size: 18px; font-weight: 650; white-space: nowrap; }
-.settings { display: flex; gap: 8px; flex: 1; min-width: 220px; }
-.settings input, .settings select { padding: 9px 12px; border: 1px solid var(--line); border-radius: 11px;
-            background: #fafafb; font: inherit; color: var(--ink); outline: none; }
+/* ---- 主面板 ---- */
+.main {
+  flex: 1; min-width: 0; background: var(--panel); border: 3px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 14px 16px; display: flex; flex-direction: column; min-height: 0;
+}
+.topbar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.brand {
+  flex: 0 0 auto; display: flex; align-items: center; line-height: 0;
+}
+.brand-logo {
+  height: 52px; width: auto; max-width: min(280px, 48vw);
+  display: block; object-fit: contain;
+  image-rendering: pixelated; image-rendering: crisp-edges;
+  border-radius: 4px;
+}
+.settings { display: flex; gap: 6px; flex: 1; min-width: 200px; }
+.settings input, .settings select {
+  padding: 8px 10px; border: 2px solid var(--line-soft); border-radius: var(--radius-sm);
+  background: #fffdf5; font: inherit; color: var(--ink); outline: none;
+}
 .settings input { flex: 1; min-width: 0; }
 .settings input:focus, .settings select:focus { border-color: var(--accent); background: #fff; }
 .settings .model { flex: 0 0 auto; cursor: pointer; }
-.settings .custom-model { flex: 0 0 150px; }
-.hint { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
+.settings .custom-model { flex: 0 0 140px; }
+.hint {
+  font-size: 12px; color: var(--muted); margin: 0 0 10px;
+  padding: 6px 10px; background: var(--panel-2); border: 2px dashed var(--line-soft);
+  border-radius: var(--radius-sm);
+}
 
-/* 人格胶囊 */
-.personas { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-.persona-card { position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 14px 8px 10px;
-                border: 1.5px solid var(--line); border-radius: 999px; background: #fff; cursor: pointer;
-                font: inherit; color: var(--ink); transition: border-color .15s, background .15s; }
-.persona-card:hover { border-color: #d6d6dc; }
-.persona-card.active { border-color: transparent; background: var(--tint); box-shadow: 0 0 0 1.5px rgba(0,0,0,.06) inset; }
-.persona-card .p-emoji { font-size: 20px; line-height: 1; }
-.persona-card .p-name { font-size: 13.5px; font-weight: 500; }
-.persona-card .order { position: absolute; top: -6px; left: -6px; width: 19px; height: 19px; background: var(--ink);
-                       color: #fff; border-radius: 50%; font-size: 11px; font-weight: 600;
-                       display: flex; align-items: center; justify-content: center; }
+/* ---- 大人格卡片: 立绘 + 信息 + 自我介绍 ---- */
+.personas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+  max-height: min(42vh, 340px);
+  overflow-y: auto;
+  padding: 2px 2px 6px;
+}
+.persona-card {
+  position: relative;
+  display: flex; flex-direction: row; align-items: stretch; gap: 12px;
+  text-align: left;
+  padding: 10px 12px 10px 10px;
+  border: 3px solid var(--line);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, #fffdf6 0%, var(--tint, var(--panel-2)) 100%);
+  cursor: pointer;
+  font: inherit; color: var(--ink);
+  box-shadow: 3px 3px 0 rgba(58, 46, 34, 0.12);
+  transition: transform .12s, box-shadow .12s, border-color .12s;
+}
+.persona-card:hover:not(:disabled) {
+  transform: translate(-1px, -2px);
+  box-shadow: 5px 5px 0 rgba(58, 46, 34, 0.16);
+  border-color: var(--wood);
+}
+.persona-card:disabled { opacity: .7; cursor: not-allowed; }
+.persona-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), 3px 3px 0 rgba(61, 122, 74, 0.2);
+}
+.persona-card.talking { border-color: #3d6aaa; }
+.persona-card .order {
+  position: absolute; top: -8px; right: -8px; min-width: 22px; height: 22px; padding: 0 5px;
+  background: var(--wood-dark); color: #f4e8c8; border: 2px solid #2a2018; border-radius: 4px;
+  font-size: 11px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center; z-index: 1;
+}
+.card-left {
+  flex: 0 0 auto; width: 112px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.card-portrait {
+  padding: 3px; background: #2a2018; border-radius: 4px;
+  box-shadow: inset 0 0 0 2px #8a7050;
+}
+.persona-art {
+  width: 112px; height: 112px; display: block; border-radius: 2px;
+  object-fit: cover; object-position: top center;
+  image-rendering: pixelated; image-rendering: crisp-edges;
+  background: #e8dcc0;
+}
+.p-name {
+  font-size: 13.5px; font-weight: 800; letter-spacing: .02em;
+  color: var(--wood-dark); text-align: center; line-height: 1.2;
+}
+.p-tags {
+  font-size: 10.5px; color: var(--muted); font-weight: 600;
+  text-align: center; line-height: 1.3;
+}
+.card-body {
+  flex: 1; min-width: 0;
+  display: flex; align-items: stretch;
+}
+.p-intro {
+  margin: 0; flex: 1;
+  padding: 8px 10px;
+  font-size: 12px; line-height: 1.5; color: #4a3c30;
+  background: rgba(255,255,255,.6); border: 2px solid var(--line-soft);
+  border-radius: 3px;
+  overflow-y: auto; max-height: 148px;
+  white-space: pre-wrap;
+}
 
-/* 对话区 */
-.chat { flex: 1; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 6px 4px; }
-.hero { margin: auto; text-align: center; padding: 20px; }
-.hero-orb { width: 72px; height: 72px; border-radius: 50%; margin: 0 auto 18px;
-            background: radial-gradient(circle at 32% 28%, #9fb6ff, #5b7cfa 58%, #324fd6);
-            box-shadow: 0 10px 30px rgba(91,124,250,.35); }
-.hero-title { font-size: 26px; font-weight: 650; margin: 0 0 8px; }
-.hero-sub { font-size: 15px; color: var(--muted); margin: 0; }
+/* ---- 对话区 ---- */
+.chat {
+  flex: 1; overflow-y: auto; min-height: 0;
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 10px; background: #fffdf5; border: 3px solid var(--line-soft);
+  border-radius: var(--radius);
+}
+.hero { margin: auto; text-align: center; padding: 16px; }
+.hero-frame {
+  width: 88px; height: 88px; margin: 0 auto 14px; padding: 4px;
+  background: #2a2018; border-radius: 4px; box-shadow: var(--shadow);
+}
+.hero-art {
+  width: 80px; height: 80px; display: block; border-radius: 2px;
+  image-rendering: pixelated; image-rendering: crisp-edges;
+}
+.hero-title { font-size: 22px; font-weight: 800; margin: 0 0 8px; color: var(--wood-dark); }
+.hero-sub { font-size: 14px; color: var(--muted); margin: 0; max-width: 320px; margin-inline: auto; }
 .row { display: flex; }
 .row.user { justify-content: flex-end; }
-.bubble { padding: 11px 15px; border-radius: 18px; max-width: 76%; white-space: pre-wrap; line-height: 1.55; font-size: 14.5px; }
-.row.user .bubble { background: var(--ink); color: #fff; border-bottom-right-radius: 6px; }
-.row.assistant .bubble { background: #f5f6f8; border-bottom-left-radius: 6px; }
-.who { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
-.who-emoji { font-size: 22px; line-height: 1; }
-.who-name { font-size: 15px; font-weight: 700; color: #3a3a40; }
+.bubble {
+  padding: 10px 14px; border-radius: 6px; max-width: 78%;
+  white-space: pre-wrap; line-height: 1.55; font-size: 14px;
+  border: 2px solid var(--line-soft);
+}
+.row.user .bubble {
+  background: var(--wood); color: #f4e8c8; border-color: var(--wood-dark);
+  border-bottom-right-radius: 2px;
+}
+.row.assistant .bubble {
+  background: #fffaf0; border-bottom-left-radius: 2px;
+}
+.who { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.who-art {
+  width: 40px; height: 40px; object-fit: cover; object-position: top center;
+  border-radius: 3px; border: 2px solid #2a2018; background: #e8dcc0;
+  image-rendering: pixelated; image-rendering: crisp-edges; flex: 0 0 auto;
+}
+.who-name { font-size: 14px; font-weight: 800; color: var(--wood-dark); }
 
-/* 输入条 */
-.composer { display: flex; align-items: flex-end; gap: 10px; margin-top: 12px; padding: 8px 8px 8px 16px;
-            border: 1px solid var(--line); border-radius: var(--radius); background: #fafafb; }
-.composer:focus-within { border-color: #d6d6dc; background: #fff; }
-.composer textarea { flex: 1; border: none; background: transparent; resize: none; outline: none; font: inherit;
-                     line-height: 1.5; padding: 6px 0; max-height: 140px; color: var(--ink); }
-.send-btn { flex: 0 0 auto; width: 40px; height: 40px; border: none; border-radius: 50%; background: var(--ink);
-            color: #fff; cursor: pointer; font-size: 18px; display: flex; align-items: center; justify-content: center; }
-.send-btn:disabled { background: #bcbcc4; cursor: not-allowed; }
+/* ---- 输入 ---- */
+.composer {
+  display: flex; align-items: flex-end; gap: 10px; margin-top: 10px;
+  padding: 8px 8px 8px 14px;
+  border: 3px solid var(--line); border-radius: var(--radius);
+  background: #fffdf5;
+}
+.composer:focus-within { border-color: var(--accent); background: #fff; }
+.composer textarea {
+  flex: 1; border: none; background: transparent; resize: none; outline: none;
+  font: inherit; line-height: 1.5; padding: 6px 0; max-height: 140px; color: var(--ink);
+}
+.send-btn {
+  flex: 0 0 auto; width: 40px; height: 40px; border: 3px solid var(--wood-dark);
+  border-radius: 4px; background: var(--wood); color: #f4e8c8;
+  cursor: pointer; font-size: 18px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center;
+}
+.send-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.send-btn:disabled { background: #a09080; border-color: #706050; cursor: not-allowed; }
+
+@media (max-width: 900px) {
+  .sidebar { display: none; }
+  .personas { grid-template-columns: 1fr; max-height: 38vh; }
+  .persona-art { width: 96px; height: 96px; }
+}
 </style>
