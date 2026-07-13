@@ -47,7 +47,7 @@ const stick = ref(true)   // 是否"粘"在底部自动跟随;用户往上翻时
 const LOCAL_OPENERS = {
   gentle: {
     // Yuzuha · 十六岁、步行街糕点店
-    intro: '我是 Yuzuha，十六岁，常在家附近步行街的糕点店帮忙。说话软软的，想先听你把心里话写下来。',
+    intro: '我叫 Yuzuha，十六岁，常在家里的糕点店帮忙。说话轻轻的，想先听你把心里话写下来。',
     lines: [
       '嗯嗯，我在这里哦。今天心里装了什么，想慢慢说给我听吗？不用一次讲完，想到哪写到哪就好呀。',
       '你好呀。店里刚出炉的味道好像还在——我也可以安安静静陪你坐一会儿。有想说的写下来，写完再点我。',
@@ -79,7 +79,7 @@ const LOCAL_OPENERS = {
   },
   detective: {
     // Pierce / 代号 X
-    intro: 'Pierce。更在意逻辑、缺口和矛盾；不太接「我好难过」本身——会追诱因。',
+    intro: 'Pierce。更在意逻辑、缺口和矛盾；不太接「我好难过」本身——而是会追诱因。',
     lines: [
       '在。先把陈述写清楚：发生了什么、你做了什么、你得到了什么结论。写完点我，我会找缝。',
       '请注意：空案卷我无事可查。先留下记录——时间线、人物、你省略的「没什么」。',
@@ -95,7 +95,7 @@ const LOCAL_OPENERS = {
   },
   profit: {
     // Mercer · 利益顾问
-    intro: 'Mercer。感情我会折算成时间、情绪和机会成本；选项会标收益与风险。',
+    intro: '在下Mercer。感情我会折算成时间、情绪和机会成本；选项会标收益与风险。',
     lines: [
       '说。先把处境当一页简报写下来：你在耗什么、想得到什么。写完点我，我按筹码说话。',
       '空盘没法报价。先输入你的成本与诉求——混乱也行，我来理。准备好了再点这张卡。',
@@ -111,7 +111,7 @@ const LOCAL_OPENERS = {
   },
   feng: {
     // BrotherQiang · 强哥
-    intro: '强哥。走过南闯过北，嘴上带刺，真出事了不会跟你贫。专治想太多和矫情。',
+    intro: '叫我强哥就成。走过南闯过北，嘴上带刺，真出事了不会跟你贫。专治想太多和矫情。',
     lines: [
       '哟，来了？别站着干愣，有啥糟心事先打字打出来。打完再点哥，哥再损你两句——顺便给实招。',
       '空着聊天框让我看空气啊？先把事写明白，别整那些虚的。写完点我这张破脸。',
@@ -354,6 +354,7 @@ async function send() {
 
 // 尚无用户倾诉:本地开场(零 token)。有用户消息后:点谁谁说;同人第 2+ 次加继续深入
 async function requestPersona(personaId) {
+  // 防止重复点同一人格时,上一次还没返回就又发起请求
   if (loading.value) return
   const persona = personas.value.find(p => p.id === personaId)
   if (!persona) return
@@ -502,7 +503,7 @@ onMounted(async () => {
           <div class="card-left">
             <div class="card-portrait">
               <img class="persona-art" :src="portraitUrl(p.id, 'card')" :alt="p.name"
-                   width="112" height="112" draggable="false" />
+                   width="72" height="72" draggable="false" />
             </div>
             <div class="p-name">{{ p.name }}</div>
             <div class="p-tags">{{ personaMeta(p.id).blurb }}</div>
@@ -519,7 +520,7 @@ onMounted(async () => {
             <img class="hero-art" src="/personas/gentle/card.png" alt="" width="80" height="80" draggable="false" />
           </div>
           <h2 class="hero-title">我想我们会一直在</h2>
-          <p class="hero-sub">先写下来，再点一位朋友。空着点卡片，他们会先自我介绍并请你开口。</p>
+          <p class="hero-sub">先写下来，再点一位朋友。<br />空着点卡片，他们会先自我介绍并请你开口。</p>
         </div>
         <div v-for="(m, i) in messages" :key="i" :class="['row', m.role]">
           <div class="bubble"
@@ -689,18 +690,19 @@ body { background: #c8b89a; }
 /* ---- 大人格卡片: 立绘 + 信息 + 自我介绍 ---- */
 .personas {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
-  max-height: min(42vh, 340px);
-  overflow-y: auto;
-  padding: 2px 2px 6px;
+  /* 固定五列同一排；单卡变窄，右侧尽量全给简介 */
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+  overflow: visible;
+  padding: 0;
 }
 .persona-card {
   position: relative;
-  display: flex; flex-direction: row; align-items: stretch; gap: 12px;
+  display: flex; flex-direction: row; align-items: stretch; gap: 5px;
   text-align: left;
-  padding: 10px 12px 10px 10px;
+  min-width: 0;
+  padding: 4px;
   border: 3px solid var(--line);
   border-radius: var(--radius);
   background: linear-gradient(180deg, #fffdf6 0%, var(--tint, var(--panel-2)) 100%);
@@ -727,39 +729,47 @@ body { background: #c8b89a; }
   display: flex; align-items: center; justify-content: center; z-index: 1;
 }
 .card-left {
-  flex: 0 0 auto; width: 112px;
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  flex: 0 0 auto; width: 72px;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
 }
 .card-portrait {
-  padding: 3px; background: #2a2018; border-radius: 4px;
+  padding: 2px; background: #2a2018; border-radius: 4px;
   box-shadow: inset 0 0 0 2px #8a7050;
 }
 .persona-art {
-  width: 112px; height: 112px; display: block; border-radius: 2px;
+  width: 72px; height: 72px; display: block; border-radius: 2px;
   object-fit: cover; object-position: top center;
   image-rendering: pixelated; image-rendering: crisp-edges;
   background: #e8dcc0;
 }
 .p-name {
-  font-size: 13.5px; font-weight: 800; letter-spacing: .02em;
-  color: var(--wood-dark); text-align: center; line-height: 1.2;
+  font-size: 11px; font-weight: 800; letter-spacing: .01em;
+  color: var(--wood-dark); text-align: center; line-height: 1.15;
+  max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .p-tags {
-  font-size: 10.5px; color: var(--muted); font-weight: 600;
-  text-align: center; line-height: 1.3;
+  font-size: 9px; color: var(--muted); font-weight: 600;
+  text-align: center; line-height: 1.2;
 }
 .card-body {
-  flex: 1; min-width: 0;
-  display: flex; align-items: stretch;
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: stretch; /* 右侧铺满，不上下留白 */
 }
 .p-intro {
-  margin: 0; flex: 1;
-  padding: 8px 10px;
-  font-size: 12px; line-height: 1.5; color: #4a3c30;
+  margin: 0;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 100%;
+  padding: 4px 6px;
+  font-size: 13px; line-height: 1.35; color: #4a3c30;
   background: rgba(255,255,255,.6); border: 2px solid var(--line-soft);
   border-radius: 3px;
-  overflow-y: auto; max-height: 148px;
+  overflow: visible;
   white-space: pre-wrap;
+  /* 简介贴顶铺满右侧，不垂直居中 */
+  display: block;
+  box-sizing: border-box;
 }
 
 /* ---- 对话区 ---- */
@@ -823,9 +833,19 @@ body { background: #c8b89a; }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); }
 .send-btn:disabled { background: #a09080; border-color: #706050; cursor: not-allowed; }
 
+@media (max-width: 1100px) {
+  .personas { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .card-left { width: 64px; }
+  .persona-art { width: 64px; height: 64px; }
+  .p-name { font-size: 10px; }
+  .p-intro { font-size: 10.5px; padding: 3px 4px; line-height: 1.3; }
+}
 @media (max-width: 900px) {
   .sidebar { display: none; }
-  .personas { grid-template-columns: 1fr; max-height: 38vh; }
-  .persona-art { width: 96px; height: 96px; }
+  /* 窄屏才允许换行，优先保证可读 */
+  .personas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card-left { width: 72px; }
+  .persona-art { width: 72px; height: 72px; }
+  .p-intro { font-size: 11px; padding: 4px 5px; }
 }
 </style>
