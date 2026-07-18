@@ -1,3 +1,6 @@
 fastapi
 uvicorn[standard]
 openai
+# RAG 阶段 A：本地向量库 + 本地 embedding
+chromadb
+sentence-transformers

@@ -277,6 +277,26 @@ function buildTranscript() {
   }).join('\n')
 }
 
+/**
+ * RAG 检索用 query：最后一条 assistant 之后的所有 user 原文，用换行拼接。
+ * 无新用户话时返回空（后端跳过检索）。须在 push 空 assistant 之前调用。
+ */
+function userTextSinceLastAssistant() {
+  const list = messages.value
+  let lastAsst = -1
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].role === 'assistant') lastAsst = i
+  }
+  const parts = []
+  for (let i = lastAsst + 1; i < list.length; i++) {
+    if (list[i].role === 'user') {
+      const t = (list[i].content || '').trim()
+      if (t) parts.push(t)
+    }
+  }
+  return parts.join('\n')
+}
+
 function buildPersonaPayload(persona, continueCount) {
   const speakerName = persona ? persona.name : '你'
   let content =
@@ -293,8 +313,8 @@ function buildPersonaPayload(persona, continueCount) {
   return [{ role: 'user', content }]
 }
 
-// 让一个人格说一轮:把已标注好的历史发给后端,流式写进第 idx 条消息
-async function streamOnePersona(payload, personaId, idx) {
+// 点名某人格：payload 为圆桌剧本；ragQuery 为用户原话，仅供检索
+async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -306,6 +326,7 @@ async function streamOnePersona(payload, personaId, idx) {
         model: model.value,
         persona_id: personaId,
         present_ids: presentIdsFor(personaId),
+        rag_query: ragQuery || '',
       }),
     })
     if (!res.ok) throw new Error('后端返回 ' + res.status)
@@ -316,7 +337,7 @@ async function streamOnePersona(payload, personaId, idx) {
       const { value, done } = await reader.read()
       if (done) break
       messages.value[idx].content += decoder.decode(value, { stream: true })
-      if (stick.value) await scrollToBottom()   // 只在用户没往上翻时才自动滚
+      if (stick.value) await scrollToBottom()
     }
   } catch (e) {
     messages.value[idx].content += `\n[请求失败:${e.message}]`
@@ -378,6 +399,8 @@ async function requestPersona(personaId) {
   const n = (speakCountSinceUser.value[personaId] || 0) + 1
   speakCountSinceUser.value = { ...speakCountSinceUser.value, [personaId]: n }
 
+  // rag_query 须在 push 空 assistant 之前推导
+  const ragQuery = userTextSinceLastAssistant()
   const payload = buildPersonaPayload(persona, n)
   messages.value.push({ role: 'assistant', content: '', persona })
   const idx = messages.value.length - 1
@@ -386,7 +409,7 @@ async function requestPersona(personaId) {
   await scrollToBottom()
 
   try {
-    await streamOnePersona(payload, personaId, idx)
+    await streamOnePersona(payload, personaId, idx, ragQuery)
     messages.value[idx].content = messages.value[idx].content.replace(/^\s*【[^】]*】\s*/, '')
     saveConversation()
   } finally {

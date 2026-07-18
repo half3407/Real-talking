@@ -21,3 +21,7 @@ dist/
 
 # 本地笔记/面试稿等,不上传
 docs/
+
+# RAG 向量库本地数据（seed 后生成，勿提交）
+backend/rag/chroma_data/
+backend/rag/chroma_data_v2/

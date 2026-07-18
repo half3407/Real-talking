@@ -1,6 +1,7 @@
-"""Real Talking 后端:把前端的消息转发给大模型,并以"流式"把回答一点点吐回前端。"""
+"""Real Talking 后端：流式转发大模型；可选接入本地 RAG 增强 system。"""
 
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,15 +10,30 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from openai import OpenAI
 
-app = FastAPI()
+from rag import init_rag, search as rag_search
 
-# 允许前端(Vite 默认跑在 5173 端口)跨域访问后端
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """启动时预热 embedding；失败不阻止服务（聊天可无，仅无检索）。"""
+    try:
+        init_rag()
+    except Exception as e:
+        print(f"[RAG] 启动预热失败: {e}")
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_RAG_QUERY_MAX_CHARS = 800  # rag_query 过长时取末尾
+_RAG_HIT_MAX_CHARS = 300    # 单条资料写入 system 的截断长度
 
 BASE_RULES = "（不管你是什么人格:若用户透露严重心理危机或自伤念头,都要认真对待,温和建议他联系信任的人或专业帮助。）"
 ROUNDTABLE_HINT = "（这是多人对话。发言记录里每行【】内是说话人:【用户】是真正的用户,其余是在场的其他AI。你只能以你自己的身份回应,绝不要加名字前缀,绝不要替用户或其他AI说话、复述或续写他们的话。）"
@@ -35,9 +51,7 @@ PERSONAS = {
                     当用户贬低自己时，你必须找出用户叙事中被忽略的“善意”或“努力”，并放大它。\
                     绝对不使用心理学大词，只能用“Yuzuha觉得”、“会不会是”这样的猜测语气。\
                     在用户提到某些具体的事时可以用“Yuzuha之前也经历过类似的事情呢，那时候······”或者“这样的事Yuzuha在xxx处也听过呢，Yuzuha觉得······”\
-                    回复控制在150字以内，多使用语气词（哦、呀、呢），结尾通常带有一个温和的鼓励或一个小提问。\
-                    在每次回复的最后都另起一行说一句“Yuzuha相信坏事会有转机的，好事会一直这样好下去的！”\
-                    为了测试，在回复最开始都告诉我当前是你在本轮用户倾诉之后的第几次发言",
+                    多使用语气词（哦、呀、呢），结尾通常带有一个温和的鼓励或一个小提问。",
     },
     "rational": {
         "id": "persona_2",
@@ -107,12 +121,55 @@ class Message(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    messages: list[Message]                        # 整段对话历史
-    api_key: str                                   # 用户自带的 key(BYOK)
-    base_url: str = "https://api.deepseek.com/v1"  # 默认 DeepSeek
+    messages: list[Message]                        # 前端常为一条「圆桌剧本」user
+    api_key: str
+    base_url: str = "https://api.deepseek.com/v1"
     model: str = "deepseek-chat"
-    persona_id: str = "gentle"                     # 前端选的人格(就是 PERSONAS 字典的 key)
-    present_ids: list[str] = []                    # 本场在座的所有人格 id(用来生成"在场名单")
+    persona_id: str = "gentle"
+    present_ids: list[str] = []
+    # 上次 AI 之后～本次点卡前的用户原话拼接；空则跳过 RAG
+    rag_query: str = ""
+
+
+def resolve_rag_query(req: ChatRequest) -> str:
+    """只用前端 rag_query；空则不检索（避免用剧本 messages 兜底误命中）。"""
+    q = (req.rag_query or "").strip()
+    if not q:
+        return ""
+    if len(q) > _RAG_QUERY_MAX_CHARS:
+        return q[-_RAG_QUERY_MAX_CHARS:]
+    return q
+
+
+def format_rag_for_system(hits: list[dict]) -> str:
+    """命中列表 → 拼进 system 的参考资料段。"""
+    if not hits:
+        return ""
+    parts = [
+        "\n\n【参考资料（来自本地知识库检索，仅供你组织回答时参考；"
+        "请用你自己的人格语气表达，不要变成说明书照读，也不要捏造资料里没有的事实）】"
+    ]
+    for i, h in enumerate(hits, 1):
+        text = (h.get("text") or "").strip()
+        if len(text) > _RAG_HIT_MAX_CHARS:
+            text = text[:_RAG_HIT_MAX_CHARS] + "…"
+        score = h.get("score", "")
+        parts.append(f"{i}. （相关度 {score}）{text}")
+    return "\n".join(parts)
+
+
+def build_rag_system_appendix(req: ChatRequest) -> str:
+    """query → search → 格式化；失败返回空串，不中断聊天。"""
+    query = resolve_rag_query(req)
+    if not query:
+        return ""
+    try:
+        init_rag()
+        hits = rag_search(query)
+        return format_rag_for_system(hits)
+    except Exception as e:
+        print(f"[RAG] 检索跳过: {e}")
+        return ""
 
 
 @app.get("/api/personas")
@@ -142,34 +199,37 @@ def chat(req: ChatRequest):
             "（注意:反驳是说出你自己的看法,不是替他们说话或复述他们的台词。）"
         )
 
-    # 人格设定 + 底线规则 + 圆桌提示 + 在场名单,拼成最终 system prompt
-    system_prompt = persona["prompt"] + "\n\n" + BASE_RULES + "\n" + ROUNDTABLE_HINT + roster
+    rag_appendix = build_rag_system_appendix(req)
+    system_prompt = (
+        persona["prompt"]
+        + "\n\n"
+        + BASE_RULES
+        + "\n"
+        + ROUNDTABLE_HINT
+        + roster
+        + rag_appendix
+    )
 
-    # 在对话最前面插入人格设定,再接上真实的对话历史
     messages = [{"role": "system", "content": system_prompt}]
     messages += [m.model_dump() for m in req.messages]
 
-    # 关键:用生成器边收边吐,而不是收集成完整字符串再 return
     def generate():
         try:
             stream = client.chat.completions.create(
                 model=req.model,
                 messages=messages,
-                stream=True,            # ← 让大模型也用流式返回
-                temperature=0.7,        # 适度随机,让人格更鲜活
+                stream=True,
+                temperature=0.7,
             )
             for chunk in stream:
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta.content
-                if delta:               # 每收到一小块文字,立刻 yield 出去
+                if delta:
                     yield delta
         except Exception as e:
             yield f"\n\n[出错了:{e}]"
 
-    # 用纯文本流最简单;以后要传"谁在说/结束信号"等结构化信息再升级成 SSE
-        # 调试
-        print(str(messages))
     return StreamingResponse(generate(), media_type="text/plain; charset=utf-8")
 
 
