@@ -14,7 +14,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1] / "frontend" / "public" / "personas"
 FW = FH = 64
 FRAMES = 4
-IDS = ["gentle", "rational", "detective", "profit", "feng"]
+IDS = ["gentle", "rational", "detective", "profit", "qiang"]
 
 
 def shift(im: Image.Image, dy: int = 0) -> Image.Image:

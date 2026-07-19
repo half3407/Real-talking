@@ -20,7 +20,7 @@ from PIL import Image, ImageEnhance
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "frontend" / "public" / "personas"
-IDS = ["gentle", "rational", "detective", "profit", "feng"]
+IDS = ["gentle", "rational", "detective", "profit", "qiang"]
 
 
 def to_stardew(im: Image.Image, logical: int, colors: int) -> Image.Image:

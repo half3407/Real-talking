@@ -23,7 +23,7 @@ COLLECTION_NAME = "shared_knowledge"
 EMBEDDING_MODEL_NAME = "paraphrase-multilingual-MiniLM-L12-v2"
 
 # 检索时取相似度最高的前 K 条（写库无关）
-TOP_K = 3
+TOP_K = 6
 
 # 相似度下限：低于此分数的结果丢弃（0~1，越大越严）
 # Chroma 在 hnsw:space=cosine 下返回的是「距离」distance，我们会换成 similarity ≈ 1 - distance

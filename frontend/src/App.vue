@@ -12,6 +12,59 @@ const model = computed(() =>
   modelSelect.value === '__custom__' ? customModel.value.trim() : modelSelect.value
 )
 
+// —— RAG 学习调试 + 本轮 hits 缓存（多人格连点复用）——
+const ragDebugOn = ref(localStorage.getItem('rt_rag_debug') !== '0')
+const lastRagDebug = ref(null)
+// 本轮首次检索成功后的 hits；用户再 Enter 或新开/切换对话时清空
+const roundRagHits = ref([])
+const roundRagQuery = ref('')
+
+function saveRagDebugFlag() {
+  localStorage.setItem('rt_rag_debug', ragDebugOn.value ? '1' : '0')
+}
+
+function clearRoundRagCache() {
+  roundRagHits.value = []
+  roundRagQuery.value = ''
+}
+
+function parseRagDebugHeader(res, didFreshSearch) {
+  const b64 = res.headers.get('X-Rag-Debug')
+  if (!b64) {
+    lastRagDebug.value = { reason: '响应无 X-Rag-Debug（请确认后端已重启）', skipped: true, hits: [] }
+    return
+  }
+  try {
+    const json = decodeURIComponent(
+      Array.from(atob(b64), (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
+    )
+    const info = JSON.parse(json)
+    lastRagDebug.value = info
+    // 仅「新检索」成功时更新本轮缓存；复用路径保持原 hits
+    if (didFreshSearch && info.injected && info.hits && info.hits.length) {
+      roundRagHits.value = info.hits.map((h) => ({
+        score: h.score,
+        text: h.text || '',
+        source: h.source || '',
+      }))
+      if (info.query) roundRagQuery.value = info.query
+    }
+    if (didFreshSearch && info.skipped) {
+      // 新检索无命中：清空旧缓存，避免沿用过期资料
+      clearRoundRagCache()
+    }
+  } catch (e) {
+    lastRagDebug.value = { reason: '解析调试头失败: ' + e.message, skipped: true, hits: [] }
+  }
+}
+
+function scoreClass(score) {
+  if (score == null) return ''
+  if (score >= 0.5) return 'score-hi'
+  if (score >= 0.35) return 'score-mid'
+  return 'score-lo'
+}
+
 // 人格:页面加载时从后端拉列表。点击卡片 = 请这位发言(不再多选排队)
 const personas = ref([])           // [{ id, name, emoji, desc }]
 // 自「上一条用户消息」以来,各人格被点名次数;>1 时追加「继续深入」指令
@@ -24,7 +77,7 @@ const PERSONA_META = {
   rational:  { title: '心理动力学医生', blurb: '归因 · 微小处方' },
   detective: { title: '私家侦探', blurb: '抓矛盾 · 追诱因' },
   profit:    { title: '战略顾问', blurb: '成本 · 收益 · 筹码' },
-  feng:      { title: '过来人', blurb: '大白话 · 先损后帮' },
+  qiang:     { title: '过来人', blurb: '大白话 · 先损后帮' },
 }
 function personaMeta(id) {
   return PERSONA_META[id] || { title: '好友', blurb: '' }
@@ -109,7 +162,7 @@ const LOCAL_OPENERS = {
       '材料齐了点我。我会直接，不会陪你绕情绪的远路。',
     ],
   },
-  feng: {
+  qiang: {
     // BrotherQiang · 强哥
     intro: '叫我强哥就成。走过南闯过北，嘴上带刺，真出事了不会跟你贫。专治想太多和矫情。',
     lines: [
@@ -188,6 +241,8 @@ function newConversation() {
   stick.value = true
   resetSpeakCounts()
   lastRequestedId.value = null
+  clearRoundRagCache()
+  lastRagDebug.value = null
 }
 
 function switchConversation(id) {
@@ -199,6 +254,8 @@ function switchConversation(id) {
   stick.value = true
   resetSpeakCounts()
   lastRequestedId.value = null
+  clearRoundRagCache()
+  lastRagDebug.value = null
   scrollToBottom()
 }
 
@@ -229,7 +286,7 @@ const PERSONA_COLORS = {
   rational:  '#fff1e6',   // 👩‍⚕️ Dr. Vito
   detective: '#eef7e9',   // 🕵️ Pierce
   profit:    '#eaf4ff',   // 💰 Mercer
-  feng:      '#eeecff',   // 🧔 BrotherQiang
+  qiang:     '#eeecff',   // 🧔 BrotherQiang
 }
 function personaColor(p) {
   if (!p) return '#ffffff'
@@ -297,6 +354,9 @@ function userTextSinceLastAssistant() {
   return parts.join('\n')
 }
 
+// 点卡前会作为 rag_query 的预览（随 messages 实时更新）
+const pendingRagQuery = computed(() => userTextSinceLastAssistant())
+
 function buildPersonaPayload(persona, continueCount) {
   const speakerName = persona ? persona.name : '你'
   let content =
@@ -313,8 +373,9 @@ function buildPersonaPayload(persona, continueCount) {
   return [{ role: 'user', content }]
 }
 
-// 点名某人格：payload 为圆桌剧本；ragQuery 为用户原话，仅供检索
+// 点名某人格：payload=剧本；ragQuery=新用户话；无新话则带 roundRagHits 复用
 async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
+  const fresh = !!(ragQuery && ragQuery.trim())
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -326,10 +387,15 @@ async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
         model: model.value,
         persona_id: personaId,
         present_ids: presentIdsFor(personaId),
-        rag_query: ragQuery || '',
+        rag_query: fresh ? ragQuery.trim() : '',
+        // 无新 query 时把本轮缓存 hits 带回，后端直接注入、不再向量检索
+        rag_hits: fresh ? [] : roundRagHits.value,
       }),
     })
     if (!res.ok) throw new Error('后端返回 ' + res.status)
+
+    // 始终解析调试头：复用时也要更新面板；fresh 时还要写 roundRagHits
+    parseRagDebugHeader(res, fresh)
 
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
@@ -368,6 +434,8 @@ async function send() {
   messages.value.push({ role: 'user', content: text })
   input.value = ''
   resetSpeakCounts()
+  // 用户有新倾诉 → 本轮旧 hits 作废，等下次点卡重新检索
+  clearRoundRagCache()
   stick.value = true
   await scrollToBottom()
   saveConversation()
@@ -511,6 +579,56 @@ onMounted(async () => {
       </header>
 
       <p class="hint">先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场(不耗 token)</p>
+
+      <!-- RAG 学习面板：对照 query / 是否检索 / 命中分数 -->
+      <details class="rag-debug" :open="ragDebugOn">
+        <summary class="rag-debug-sum">
+          <label class="rag-debug-toggle" @click.stop>
+            <input type="checkbox" v-model="ragDebugOn" @change="saveRagDebugFlag" />
+            RAG 调试
+          </label>
+          <span class="rag-debug-hint">学习用 · 看检索差别</span>
+        </summary>
+        <div v-if="ragDebugOn" class="rag-debug-body">
+          <div class="rag-debug-block">
+            <div class="rag-debug-label">① 待检索 rag_query（上次 AI 之后的用户话，点卡时送出）</div>
+            <pre class="rag-debug-pre">{{ pendingRagQuery || '（空 → 点卡将跳过检索，例如刚听完 AI 又没新输入）' }}</pre>
+          </div>
+          <div class="rag-debug-block" v-if="lastRagDebug">
+            <div class="rag-debug-label">
+              ② 上次点卡结果
+              <span :class="['rag-badge', lastRagDebug.injected ? 'ok' : 'skip']">
+                {{ lastRagDebug.injected ? '已注入 system' : '未注入' }}
+              </span>
+            </div>
+            <p class="rag-debug-meta">
+              {{ lastRagDebug.reason }}
+              <template v-if="lastRagDebug.mode"> · mode={{ lastRagDebug.mode }}</template>
+              · TOP_K={{ lastRagDebug.top_k }}
+              · 阈值={{ lastRagDebug.threshold }}
+              <template v-if="lastRagDebug.persona_id"> · 人格={{ lastRagDebug.persona_id }}</template>
+            </p>
+            <pre v-if="lastRagDebug.query" class="rag-debug-pre">query: {{ lastRagDebug.query }}</pre>
+            <p v-if="roundRagHits.length && !pendingRagQuery" class="rag-debug-meta">
+              本轮缓存 hits：{{ roundRagHits.length }} 条
+              <template v-if="roundRagQuery">（来自 query：{{ roundRagQuery.slice(0, 40) }}{{ roundRagQuery.length > 40 ? '…' : '' }}）</template>
+              — 无新输入再点卡将 <b>reuse</b>
+            </p>
+            <ul v-if="lastRagDebug.hits && lastRagDebug.hits.length" class="rag-hits">
+              <li v-for="(h, i) in lastRagDebug.hits" :key="i">
+                <span :class="['rag-score', scoreClass(h.score)]">{{ h.score }}</span>
+                <span class="rag-hit-text">{{ h.text }}</span>
+              </li>
+            </ul>
+            <p v-else class="rag-debug-empty">无命中片段</p>
+          </div>
+          <p v-else class="rag-debug-empty">点一次人格卡片后，这里会显示检索详情</p>
+          <p class="rag-debug-tip">
+            对照：失眠/压力/肚子饿 · 无新输入连点另一张卡应显示 mode=reuse · 新 Enter 会清空缓存再 search
+          </p>
+        </div>
+      </details>
+
       <div class="personas">
         <button v-for="p in personas" :key="p.id" type="button"
                 :class="['persona-card', { active: lastRequestedId === p.id, talking: isTalking(p.id) }]"
@@ -704,6 +822,65 @@ body { background: #c8b89a; }
 .settings input:focus, .settings select:focus { border-color: var(--accent); background: #fff; }
 .settings .model { flex: 0 0 auto; cursor: pointer; }
 .settings .custom-model { flex: 0 0 140px; }
+/* ---- RAG 学习调试面板 ---- */
+.rag-debug {
+  margin: 0 0 10px;
+  border: 2px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 253, 245, 0.9);
+  font-size: 12px;
+  color: var(--ink);
+}
+.rag-debug-sum {
+  list-style: none;
+  cursor: pointer;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  color: var(--wood-dark);
+}
+.rag-debug-sum::-webkit-details-marker { display: none; }
+.rag-debug-toggle {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 700;
+}
+.rag-debug-hint { font-weight: 500; color: var(--muted); font-size: 11px; }
+.rag-debug-body { padding: 0 10px 10px; border-top: 1px dashed var(--line-soft); }
+.rag-debug-block { margin-top: 8px; }
+.rag-debug-label {
+  font-weight: 700; margin-bottom: 4px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.rag-debug-meta { margin: 0 0 4px; color: var(--muted); line-height: 1.4; }
+.rag-debug-pre {
+  margin: 0; padding: 6px 8px; background: #fff; border: 1px solid var(--line-soft);
+  border-radius: 3px; white-space: pre-wrap; word-break: break-word;
+  max-height: 88px; overflow-y: auto; font-family: inherit; font-size: 12px;
+}
+.rag-debug-empty, .rag-debug-tip {
+  margin: 6px 0 0; color: var(--muted); line-height: 1.4;
+}
+.rag-debug-tip { font-size: 11px; }
+.rag-badge {
+  font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px;
+}
+.rag-badge.ok { background: var(--accent-soft); color: var(--accent); }
+.rag-badge.skip { background: #f0e6d8; color: var(--muted); }
+.rag-hits { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.rag-hits li {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 6px 8px; background: #fff; border: 1px solid var(--line-soft); border-radius: 3px;
+}
+.rag-score {
+  flex: 0 0 auto; font-weight: 800; font-variant-numeric: tabular-nums;
+  min-width: 3.2em;
+}
+.rag-score.score-hi { color: #2a7a3a; }
+.rag-score.score-mid { color: #b07a20; }
+.rag-score.score-lo { color: #a05040; }
+.rag-hit-text { flex: 1; line-height: 1.4; word-break: break-word; }
+
 .hint {
   font-size: 12px; color: var(--muted); margin: 0 0 10px;
   padding: 6px 10px; background: var(--panel-2); border: 2px dashed var(--line-soft);

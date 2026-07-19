@@ -1,5 +1,7 @@
 """Real Talking 后端：流式转发大模型；可选接入本地 RAG 增强 system。"""
 
+import base64
+import json
 import os
 from contextlib import asynccontextmanager
 
@@ -10,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from openai import OpenAI
 
+from rag import config as rag_config
 from rag import init_rag, search as rag_search
 
 
@@ -30,6 +33,8 @@ app.add_middleware(
     allow_origins=["http://localhost:5173"],
     allow_methods=["*"],
     allow_headers=["*"],
+    # 前端要读响应头里的 RAG 调试信息
+    expose_headers=["X-Rag-Debug"],
 )
 
 _RAG_QUERY_MAX_CHARS = 800  # rag_query 过长时取末尾
@@ -97,8 +102,8 @@ PERSONAS = {
                     - 忽略“愧疚感”，只谈“沉没成本”。\
                     条理清晰，像商业报告摘要。语言果断、直接，不带情感色彩。",
     },
-    "feng": {
-        "persona_id": "5",
+    "qiang": {
+        "id": "persona_5",
         "name": "BrotherQiang",
         "desc": "走南闯北的痞气过来人,大白话、先损后帮,专治矫情和想太多",
         "emoji": "🧔🏻",
@@ -120,6 +125,13 @@ class Message(BaseModel):
     content: str
 
 
+class RagHit(BaseModel):
+    """前端复用的单条命中（本轮首次检索后缓存，连点其他人格时带回）。"""
+    score: float | None = None
+    text: str = ""
+    source: str = ""
+
+
 class ChatRequest(BaseModel):
     messages: list[Message]                        # 前端常为一条「圆桌剧本」user
     api_key: str
@@ -127,12 +139,14 @@ class ChatRequest(BaseModel):
     model: str = "deepseek-chat"
     persona_id: str = "gentle"
     present_ids: list[str] = []
-    # 上次 AI 之后～本次点卡前的用户原话拼接；空则跳过 RAG
+    # 上次 AI 之后～本次点卡前的用户原话；非空则重新向量检索
     rag_query: str = ""
+    # 无新用户话时：复用本轮已检索的 hits（干净，非剧本兜底）
+    rag_hits: list[RagHit] = []
 
 
 def resolve_rag_query(req: ChatRequest) -> str:
-    """只用前端 rag_query；空则不检索（避免用剧本 messages 兜底误命中）。"""
+    """只用前端 rag_query；空则可能走 hits 复用，绝不拿剧本兜底。"""
     q = (req.rag_query or "").strip()
     if not q:
         return ""
@@ -141,7 +155,22 @@ def resolve_rag_query(req: ChatRequest) -> str:
     return q
 
 
-def format_rag_for_system(hits: list[dict]) -> str:
+def _normalize_hit(h) -> dict:
+    """统一成 {score, text, source}；text 与写入 system 的截断一致，便于前端缓存复用。"""
+    if isinstance(h, dict):
+        text = (h.get("text") or "").strip()
+        score = h.get("score")
+        source = h.get("source", "") or ""
+    else:
+        text = (h.text or "").strip()
+        score = h.score
+        source = h.source or ""
+    if len(text) > _RAG_HIT_MAX_CHARS:
+        text = text[:_RAG_HIT_MAX_CHARS] + "…"
+    return {"score": score, "text": text, "source": source}
+
+
+def format_rag_for_system(hits: list) -> str:
     """命中列表 → 拼进 system 的参考资料段。"""
     if not hits:
         return ""
@@ -150,26 +179,82 @@ def format_rag_for_system(hits: list[dict]) -> str:
         "请用你自己的人格语气表达，不要变成说明书照读，也不要捏造资料里没有的事实）】"
     ]
     for i, h in enumerate(hits, 1):
-        text = (h.get("text") or "").strip()
-        if len(text) > _RAG_HIT_MAX_CHARS:
-            text = text[:_RAG_HIT_MAX_CHARS] + "…"
-        score = h.get("score", "")
-        parts.append(f"{i}. （相关度 {score}）{text}")
+        nh = _normalize_hit(h)
+        parts.append(f"{i}. （相关度 {nh['score']}）{nh['text']}")
     return "\n".join(parts)
 
 
-def build_rag_system_appendix(req: ChatRequest) -> str:
-    """query → search → 格式化；失败返回空串，不中断聊天。"""
+def _encode_rag_debug_header(info: dict) -> dict[str, str]:
+    """调试信息放响应头（base64 JSON），供前端面板展示与缓存 hits。"""
+    raw = json.dumps(info, ensure_ascii=False).encode("utf-8")
+    return {"X-Rag-Debug": base64.b64encode(raw).decode("ascii")}
+
+
+def build_rag_system_appendix(req: ChatRequest) -> tuple[str, dict]:
+    """
+    1) rag_query 非空 → 向量检索 → 注入
+    2) 否则 rag_hits 非空 → 复用本轮 hits → 注入（多人格连点）
+    3) 否则跳过
+    返回 (system 附录, 调试字典)
+    """
+    debug = {
+        "skipped": False,
+        "reason": "",
+        "query": "",
+        "mode": "",  # search | reuse | none
+        "top_k": rag_config.TOP_K,
+        "threshold": rag_config.SIMILARITY_THRESHOLD,
+        "hit_count": 0,
+        "hits": [],
+        "injected": False,
+    }
     query = resolve_rag_query(req)
-    if not query:
-        return ""
-    try:
-        init_rag()
-        hits = rag_search(query)
-        return format_rag_for_system(hits)
-    except Exception as e:
-        print(f"[RAG] 检索跳过: {e}")
-        return ""
+    debug["query"] = query
+
+    # —— 路径 A：新用户话 → 检索 ——
+    if query:
+        debug["mode"] = "search"
+        try:
+            init_rag()
+            raw_hits = rag_search(query)
+            hits = [_normalize_hit(h) for h in raw_hits]
+            debug["hit_count"] = len(hits)
+            debug["hits"] = hits
+            if not hits:
+                debug["skipped"] = True
+                debug["reason"] = (
+                    f"检索了但 0 条过阈值（threshold={rag_config.SIMILARITY_THRESHOLD}）"
+                )
+                return "", debug
+            appendix = format_rag_for_system(hits)
+            debug["injected"] = True
+            debug["reason"] = f"新检索并注入 {len(hits)} 条（请前端缓存 hits 供本轮复用）"
+            return appendix, debug
+        except Exception as e:
+            print(f"[RAG] 检索跳过: {e}")
+            debug["skipped"] = True
+            debug["reason"] = f"异常: {e}"
+            return "", debug
+
+    # —— 路径 B：无新用户话 → 复用本轮 hits ——
+    if req.rag_hits:
+        debug["mode"] = "reuse"
+        hits = [_normalize_hit(h) for h in req.rag_hits]
+        debug["hit_count"] = len(hits)
+        debug["hits"] = hits
+        appendix = format_rag_for_system(hits)
+        if not appendix:
+            debug["skipped"] = True
+            debug["reason"] = "rag_hits 有条目但正文为空"
+            return "", debug
+        debug["injected"] = True
+        debug["reason"] = f"复用本轮缓存 hits，注入 {len(hits)} 条（未重新向量检索）"
+        return appendix, debug
+
+    debug["mode"] = "none"
+    debug["skipped"] = True
+    debug["reason"] = "无新用户输入且无缓存 hits → 不检索"
+    return "", debug
 
 
 @app.get("/api/personas")
@@ -199,7 +284,8 @@ def chat(req: ChatRequest):
             "（注意:反驳是说出你自己的看法,不是替他们说话或复述他们的台词。）"
         )
 
-    rag_appendix = build_rag_system_appendix(req)
+    rag_appendix, rag_debug = build_rag_system_appendix(req)
+    rag_debug["persona_id"] = req.persona_id
     system_prompt = (
         persona["prompt"]
         + "\n\n"
@@ -230,7 +316,11 @@ def chat(req: ChatRequest):
         except Exception as e:
             yield f"\n\n[出错了:{e}]"
 
-    return StreamingResponse(generate(), media_type="text/plain; charset=utf-8")
+    return StreamingResponse(
+        generate(),
+        media_type="text/plain; charset=utf-8",
+        headers=_encode_rag_debug_header(rag_debug),
+    )
 
 
 # —— 上线时:后端顺便把前端打包好的页面也端出去(同源,无需跨域)——

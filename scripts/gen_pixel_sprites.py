@@ -265,7 +265,7 @@ def draw_profit(frame: int, talk: bool) -> Image.Image:
     return img
 
 
-def draw_feng(frame: int, talk: bool) -> Image.Image:
+def draw_qiang(frame: int, talk: bool) -> Image.Image:
     """BrotherQiang — casual, beard, cap."""
     img = new_frame()
     bob = [0, -1, 0, 1][frame % 4]
@@ -308,7 +308,7 @@ DRAWERS = {
     "rational": draw_rational,
     "detective": draw_detective,
     "profit": draw_profit,
-    "feng": draw_feng,
+    "qiang": draw_qiang,
 }
 
 
@@ -336,7 +336,7 @@ def main() -> None:
     meta = OUT / "meta.json"
     meta.write_text(
         '{\n  "frameW": 32,\n  "frameH": 32,\n  "frames": 4,\n  "fps": 6,\n'
-        '  "personas": ["gentle","rational","detective","profit","feng"]\n}\n',
+        '  "personas": ["gentle","rational","detective","profit","qiang"]\n}\n',
         encoding="utf-8",
     )
     print("done ->", OUT)
