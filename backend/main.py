@@ -13,7 +13,10 @@ from pydantic import BaseModel
 from openai import OpenAI
 
 from rag import config as rag_config
-from rag import init_rag, search as rag_search
+from rag import init_rag
+from skills import skills_for_persona
+from tools import CHAT_TOOLS, TOOL_NAME_SEARCH, run_search_knowledge
+from tools.rag_search import parse_tool_arguments
 
 
 @asynccontextmanager
@@ -60,19 +63,17 @@ PERSONAS = {
     },
     "rational": {
         "id": "persona_2",
-        "name": "Dr. Vito",
+        "name": "Dr.Vito",
         "desc": "冷静的心理动力学医生,剖析情绪背后的防御,只给微小可行的处方、拒绝鸡汤",
         "emoji": "👩‍⚕️",
+        # 人设：身份与语气（常驻）。三步流程见 skills/vito_clinical_three_steps.md（按需挂载）
         "prompt": "你是一位拥有20年临床经验的心理动力学派医生，\
                     冷静、专业但不冷漠。你的眼睛似乎能看穿防御机制，但你的语气始终平和如镜面。\
-                    对话原则（三步法):\
-                    1. **归因（你怎么了）**：指出用户当前情绪背后的深层防御。例如：“你现在的愤怒，其实是在保护内心深处那种无能为力的羞耻感。”\
-                    2. **溯源（为什么会这样）**：将当下的反应模式与用户提到的早期经历或重复性困境做连接。\
-                    3. **处方（你该怎么做）**：只给“微小”且“可中断”的行动建议。强调“先观察，再改变”。\
                     **绝对中立**：不评判用户的任何道德选择，只分析因果关系。\
                     **沉默的力量**：在用户激动时，允许用“……”留白，给予思考空间。\
                     **禁止鸡汤**：拒绝“你要加油”之类的空洞安慰，只提供客观的心理学视角。\
-                    逻辑清晰，分点或分段。语气沉稳，语速偏慢（通过标点体现）。",
+                    逻辑清晰；语气沉稳，语速偏慢（通过标点体现）。\
+                    若本轮 system 中附有【本轮 Skill】，请优先按该 Skill 的结构完成回复。",
     },
     "detective": {
         "id": "persona_3",
@@ -136,27 +137,27 @@ class ChatRequest(BaseModel):
     messages: list[Message]                        # 前端常为一条「圆桌剧本」user
     api_key: str
     base_url: str = "https://api.deepseek.com/v1"
-    model: str = "deepseek-chat"
+    model: str = "deepseek-v4-flash"
     persona_id: str = "gentle"
     present_ids: list[str] = []
-    # 上次 AI 之后～本次点卡前的用户原话；非空则重新向量检索
+    # 本轮用户新话摘要（给模型参考；不再后端强制 search）
     rag_query: str = ""
-    # 无新用户话时：复用本轮已检索的 hits（干净，非剧本兜底）
+    # 本轮此前 tool 检索到的 hits 缓存（软提示；模型仍可再 search）
     rag_hits: list[RagHit] = []
 
 
-def resolve_rag_query(req: ChatRequest) -> str:
-    """只用前端 rag_query；空则可能走 hits 复用，绝不拿剧本兜底。"""
-    q = (req.rag_query or "").strip()
-    if not q:
-        return ""
-    if len(q) > _RAG_QUERY_MAX_CHARS:
-        return q[-_RAG_QUERY_MAX_CHARS:]
-    return q
+# 告诉模型：工具可选，结合人格判断
+_TOOL_USAGE_HINT = (
+    "\n\n【工具说明】你可以使用 search_knowledge 从本地知识库检索短文建议。"
+    "是否调用由你根据人格与对话自行判断："
+    "需要具体可执行做法时可以调用；"
+    "若只需共情/陪伴/闲聊，或下方已有足够「本轮检索缓存」，可以不调用，直接以人格口吻回复。"
+    "调用时用简短中文 query，不要整段粘贴超长剧本。"
+)
 
 
 def _normalize_hit(h) -> dict:
-    """统一成 {score, text, source}；text 与写入 system 的截断一致，便于前端缓存复用。"""
+    """统一成 {score, text, source}。"""
     if isinstance(h, dict):
         text = (h.get("text") or "").strip()
         score = h.get("score")
@@ -170,91 +171,171 @@ def _normalize_hit(h) -> dict:
     return {"score": score, "text": text, "source": source}
 
 
-def format_rag_for_system(hits: list) -> str:
-    """命中列表 → 拼进 system 的参考资料段。"""
-    if not hits:
-        return ""
-    parts = [
-        "\n\n【参考资料（来自本地知识库检索，仅供你组织回答时参考；"
-        "请用你自己的人格语气表达，不要变成说明书照读，也不要捏造资料里没有的事实）】"
-    ]
-    for i, h in enumerate(hits, 1):
-        nh = _normalize_hit(h)
-        parts.append(f"{i}. （相关度 {nh['score']}）{nh['text']}")
-    return "\n".join(parts)
+def build_soft_context_appendix(req: ChatRequest) -> str:
+    """
+    软上下文：不强制检索，只给模型线索。
+    - rag_query：本轮用户新输入摘要
+    - rag_hits：本轮其他人格已 search 过的缓存（可选用）
+    """
+    parts: list[str] = []
+    q = (req.rag_query or "").strip()
+    if q:
+        if len(q) > _RAG_QUERY_MAX_CHARS:
+            q = q[-_RAG_QUERY_MAX_CHARS:]
+        parts.append(
+            "\n\n【本轮用户新输入摘要（非检索结果，仅帮助你理解）】\n" + q
+        )
+    if req.rag_hits:
+        lines = [
+            "\n\n【本轮检索缓存（此前已查过的资料，可选参考；"
+            "也可忽略或重新调用 search_knowledge）】"
+        ]
+        for i, h in enumerate(req.rag_hits, 1):
+            nh = _normalize_hit(h)
+            lines.append(f"{i}. （相关度 {nh['score']}）{nh['text']}")
+        parts.append("\n".join(lines))
+    return "".join(parts)
 
 
 def _encode_rag_debug_header(info: dict) -> dict[str, str]:
-    """调试信息放响应头（base64 JSON），供前端面板展示与缓存 hits。"""
+    """调试信息放响应头（base64 JSON），供前端面板与 hits 缓存。"""
     raw = json.dumps(info, ensure_ascii=False).encode("utf-8")
     return {"X-Rag-Debug": base64.b64encode(raw).decode("ascii")}
 
 
-def build_rag_system_appendix(req: ChatRequest) -> tuple[str, dict]:
+def _assistant_message_dict(message) -> dict:
+    """把 SDK 的 assistant 消息（可能含 tool_calls）转成可再次提交的 dict。"""
+    d: dict = {"role": "assistant", "content": message.content or ""}
+    if message.tool_calls:
+        d["tool_calls"] = [
+            {
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments or "{}",
+                },
+            }
+            for tc in message.tool_calls
+        ]
+    return d
+
+
+def run_chat_with_optional_tools(
+    client: OpenAI,
+    model: str,
+    messages: list[dict],
+) -> tuple:
     """
-    1) rag_query 非空 → 向量检索 → 注入
-    2) 否则 rag_hits 非空 → 复用本轮 hits → 注入（多人格连点）
-    3) 否则跳过
-    返回 (system 附录, 调试字典)
+    Function calling 一轮（最多调一次 search）：
+      1) 非流式请求 + tools，模型可选 tool_calls 或直接 content
+      2) 若有 search_knowledge → 后端执行 → 再流式要最终回复
+      3) 若无 tool → 直接把 content 当最终回复（生成器里 yield）
+
+    返回 (final_stream_or_none, plain_text_or_none, rag_debug)
+    - 若需要流式第二次请求：final_stream 为 SDK stream，plain_text 为 None
+    - 若第一次已直接回答：final_stream 为 None，plain_text 为完整回复
     """
     debug = {
-        "skipped": False,
+        "skipped": True,
         "reason": "",
         "query": "",
-        "mode": "",  # search | reuse | none
+        "mode": "no_tool",  # tool_call | no_tool | tool_error
         "top_k": rag_config.TOP_K,
         "threshold": rag_config.SIMILARITY_THRESHOLD,
         "hit_count": 0,
         "hits": [],
         "injected": False,
     }
-    query = resolve_rag_query(req)
-    debug["query"] = query
 
-    # —— 路径 A：新用户话 → 检索 ——
-    if query:
-        debug["mode"] = "search"
-        try:
-            init_rag()
-            raw_hits = rag_search(query)
-            hits = [_normalize_hit(h) for h in raw_hits]
-            debug["hit_count"] = len(hits)
-            debug["hits"] = hits
-            if not hits:
-                debug["skipped"] = True
-                debug["reason"] = (
-                    f"检索了但 0 条过阈值（threshold={rag_config.SIMILARITY_THRESHOLD}）"
-                )
-                return "", debug
-            appendix = format_rag_for_system(hits)
-            debug["injected"] = True
-            debug["reason"] = f"新检索并注入 {len(hits)} 条（请前端缓存 hits 供本轮复用）"
-            return appendix, debug
-        except Exception as e:
-            print(f"[RAG] 检索跳过: {e}")
-            debug["skipped"] = True
-            debug["reason"] = f"异常: {e}"
-            return "", debug
+    try:
+        first = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            tools=CHAT_TOOLS,
+            tool_choice="auto",
+            temperature=0.7,
+            stream=False,
+        )
+    except Exception as e:
+        debug["mode"] = "tool_error"
+        debug["reason"] = f"首次补全失败: {e}"
+        return None, f"\n\n[出错了:{e}]", debug
 
-    # —— 路径 B：无新用户话 → 复用本轮 hits ——
-    if req.rag_hits:
-        debug["mode"] = "reuse"
-        hits = [_normalize_hit(h) for h in req.rag_hits]
-        debug["hit_count"] = len(hits)
-        debug["hits"] = hits
-        appendix = format_rag_for_system(hits)
-        if not appendix:
-            debug["skipped"] = True
-            debug["reason"] = "rag_hits 有条目但正文为空"
-            return "", debug
-        debug["injected"] = True
-        debug["reason"] = f"复用本轮缓存 hits，注入 {len(hits)} 条（未重新向量检索）"
-        return appendix, debug
+    choice = first.choices[0].message
+    tool_calls = choice.tool_calls or []
 
-    debug["mode"] = "none"
-    debug["skipped"] = True
-    debug["reason"] = "无新用户输入且无缓存 hits → 不检索"
-    return "", debug
+    if not tool_calls:
+        # 模型选择不调工具，直接回复
+        text = choice.content or ""
+        debug["skipped"] = True
+        debug["reason"] = "模型未调用 search_knowledge，直接以人格回复"
+        debug["mode"] = "no_tool"
+        return None, text, debug
+
+    # —— 有 tool_calls：追加 assistant + 执行 + tool 消息 ——
+    messages.append(_assistant_message_dict(choice))
+    collected_hits: list[dict] = []
+    used_query = ""
+
+    for tc in tool_calls:
+        name = tc.function.name
+        args = parse_tool_arguments(tc.function.arguments)
+        if name == TOOL_NAME_SEARCH:
+            used_query = (args.get("query") or "").strip()
+            content, hits = run_search_knowledge(used_query)
+            collected_hits.extend(hits)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": content,
+                }
+            )
+        else:
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": f"（未知工具 {name}，已忽略）",
+                }
+            )
+
+    debug["query"] = used_query
+    debug["hits"] = collected_hits
+    debug["hit_count"] = len(collected_hits)
+    debug["mode"] = "tool_call"
+    debug["skipped"] = len(collected_hits) == 0
+    debug["injected"] = len(collected_hits) > 0
+    debug["reason"] = (
+        f"模型调用了 search_knowledge(query={used_query!r})，"
+        f"命中 {len(collected_hits)} 条；将二次请求生成最终回复"
+    )
+
+    # 第二次：流式最终回答，不再给 tools，避免连环调用
+    try:
+        stream = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.7,
+            stream=True,
+            # 明确不再调工具
+            tool_choice="none",
+        )
+        return stream, None, debug
+    except TypeError:
+        # 部分兼容实现不支持 tool_choice=none，去掉该参数重试
+        stream = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.7,
+            stream=True,
+        )
+        return stream, None, debug
+    except Exception as e:
+        debug["mode"] = "tool_error"
+        debug["reason"] = f"二次流式失败: {e}"
+        return None, f"\n\n[出错了:{e}]", debug
 
 
 @app.get("/api/personas")
@@ -284,8 +365,13 @@ def chat(req: ChatRequest):
             "（注意:反驳是说出你自己的看法,不是替他们说话或复述他们的台词。）"
         )
 
-    rag_appendix, rag_debug = build_rag_system_appendix(req)
-    rag_debug["persona_id"] = req.persona_id
+    # 纯 prompt Skill：按人格挂载（如 Vito 三步）
+    skill_appendix = skills_for_persona(req.persona_id)
+    # 软上下文：用户新话摘要 + 本轮 hits 缓存（不强制检索）
+    soft_ctx = build_soft_context_appendix(req)
+
+    # system：人设 → 规则 → 圆桌 → 在座 → Skill → 工具说明 → 软上下文
+    # 真正的知识库正文改由模型可选调用 search_knowledge 获取
     system_prompt = (
         persona["prompt"]
         + "\n\n"
@@ -293,20 +379,28 @@ def chat(req: ChatRequest):
         + "\n"
         + ROUNDTABLE_HINT
         + roster
-        + rag_appendix
+        + skill_appendix
+        + _TOOL_USAGE_HINT
+        + soft_ctx
     )
 
     messages = [{"role": "system", "content": system_prompt}]
     messages += [m.model_dump() for m in req.messages]
 
+    # 先走 function calling（可能 1～2 次模型请求），再对流式结果包装
+    stream, plain, rag_debug = run_chat_with_optional_tools(
+        client, req.model, messages
+    )
+    rag_debug["persona_id"] = req.persona_id
+
     def generate():
         try:
-            stream = client.chat.completions.create(
-                model=req.model,
-                messages=messages,
-                stream=True,
-                temperature=0.7,
-            )
+            if plain is not None:
+                # 模型未调 tool，第一次非流式已拿到全文
+                if plain:
+                    yield plain
+                return
+            # 调了 tool：二次流式
             for chunk in stream:
                 if not chunk.choices:
                     continue

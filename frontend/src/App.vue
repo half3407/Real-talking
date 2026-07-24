@@ -6,7 +6,8 @@ const apiKey = ref(localStorage.getItem('rt_api_key') || '')
 const baseUrl = 'https://api.deepseek.com/v1'
 
 // 模型:下拉选常用的;选"自定义"时可手填任意 OpenAI 兼容模型名
-const modelSelect = ref('deepseek-chat')
+// DeepSeek 现网模型：v4-flash / v4-pro（deepseek-chat 等旧名已弃用）
+const modelSelect = ref('deepseek-v4-flash')
 const customModel = ref('')
 const model = computed(() =>
   modelSelect.value === '__custom__' ? customModel.value.trim() : modelSelect.value
@@ -28,7 +29,13 @@ function clearRoundRagCache() {
   roundRagQuery.value = ''
 }
 
-function parseRagDebugHeader(res, didFreshSearch) {
+/**
+ * 解析后端 RAG/Tool 调试头，并维护本轮 hits 缓存。
+ * - mode=tool_call 且有 hits → 写入 roundRagHits（供下一人格软缓存）
+ * - mode=no_tool 且本次是「用户新输入后的点卡」→ 清空缓存（Yuzuha 没搜，不强塞旧资料）
+ * - 其它情况保留缓存
+ */
+function parseRagDebugHeader(res, hadNewUserText) {
   const b64 = res.headers.get('X-Rag-Debug')
   if (!b64) {
     lastRagDebug.value = { reason: '响应无 X-Rag-Debug（请确认后端已重启）', skipped: true, hits: [] }
@@ -40,17 +47,15 @@ function parseRagDebugHeader(res, didFreshSearch) {
     )
     const info = JSON.parse(json)
     lastRagDebug.value = info
-    // 仅「新检索」成功时更新本轮缓存；复用路径保持原 hits
-    if (didFreshSearch && info.injected && info.hits && info.hits.length) {
+    if (info.mode === 'tool_call' && info.hits && info.hits.length) {
       roundRagHits.value = info.hits.map((h) => ({
         score: h.score,
         text: h.text || '',
         source: h.source || '',
       }))
       if (info.query) roundRagQuery.value = info.query
-    }
-    if (didFreshSearch && info.skipped) {
-      // 新检索无命中：清空旧缓存，避免沿用过期资料
+    } else if (hadNewUserText && info.mode === 'no_tool') {
+      // 新用户话 + 模型选择不搜 → 不把上轮资料硬留给后面逻辑混淆；下一人格仍可自己 tool call
       clearRoundRagCache()
     }
   } catch (e) {
@@ -373,9 +378,9 @@ function buildPersonaPayload(persona, continueCount) {
   return [{ role: 'user', content }]
 }
 
-// 点名某人格：payload=剧本；ragQuery=新用户话；无新话则带 roundRagHits 复用
+// 点名某人格：模型可选 search_knowledge；rag_query/rag_hits 仅作软提示与缓存
 async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
-  const fresh = !!(ragQuery && ragQuery.trim())
+  const hadNewUserText = !!(ragQuery && ragQuery.trim())
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -387,15 +392,15 @@ async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
         model: model.value,
         persona_id: personaId,
         present_ids: presentIdsFor(personaId),
-        rag_query: fresh ? ragQuery.trim() : '',
-        // 无新 query 时把本轮缓存 hits 带回，后端直接注入、不再向量检索
-        rag_hits: fresh ? [] : roundRagHits.value,
+        // 软提示：本轮用户新话（不强制后端 search）
+        rag_query: hadNewUserText ? ragQuery.trim() : '',
+        // 软缓存：本轮某人已 tool 搜过的 hits（模型可看可不看，也可再 search）
+        rag_hits: roundRagHits.value,
       }),
     })
     if (!res.ok) throw new Error('后端返回 ' + res.status)
 
-    // 始终解析调试头：复用时也要更新面板；fresh 时还要写 roundRagHits
-    parseRagDebugHeader(res, fresh)
+    parseRagDebugHeader(res, hadNewUserText)
 
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
@@ -569,12 +574,12 @@ onMounted(async () => {
           <input v-model="apiKey" @blur="saveKey" type="password"
                  placeholder="你的 DeepSeek API key(只存在本机)" />
           <select v-model="modelSelect" class="model">
-            <option value="deepseek-chat">deepseek-chat · V3</option>
-            <option value="deepseek-reasoner">deepseek-reasoner · R1</option>
+            <option value="deepseek-v4-flash">deepseek-v4-flash · 默认</option>
+            <option value="deepseek-v4-pro">deepseek-v4-pro</option>
             <option value="__custom__">自定义…</option>
           </select>
           <input v-if="modelSelect === '__custom__'" v-model="customModel" class="custom-model"
-                 placeholder="模型名,如 gpt-4o-mini" />
+                 placeholder="模型名,如 deepseek-v4-flash" />
         </div>
       </header>
 
@@ -624,7 +629,8 @@ onMounted(async () => {
           </div>
           <p v-else class="rag-debug-empty">点一次人格卡片后，这里会显示检索详情</p>
           <p class="rag-debug-tip">
-            对照：失眠/压力/肚子饿 · 无新输入连点另一张卡应显示 mode=reuse · 新 Enter 会清空缓存再 search
+            对照：mode=tool_call 表示模型调了 search；mode=no_tool 表示直接回。
+            Yuzuha 可能不搜；再点 Vito 仍可自己选搜。有缓存时 system 会带「本轮检索缓存」软提示。
           </p>
         </div>
       </details>
