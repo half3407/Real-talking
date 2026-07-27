@@ -1,8 +1,15 @@
 <script setup>
 import { ref, computed, onMounted, nextTick } from 'vue'
+import { LS, lsGetRaw, lsSetRaw } from './api/localStore.js'
+import { apiGetJson, apiFetch } from './api/client.js'
+import { useConversations } from './composables/useConversations.js'
+import { useMemory } from './composables/useMemory.js'
+import { useAuth } from './composables/useAuth.js'
+import * as apiConvRepo from './repos/apiConversationsRepo.js'
+import * as apiMemRepo from './repos/apiMemoryRepo.js'
 
-// —— 设置:key 只存在浏览器 localStorage,绝不发去后端存库 ——
-const apiKey = ref(localStorage.getItem('rt_api_key') || '')
+// —— 设置: API key 只存在本机,绝不发去后端存库 ——
+const apiKey = ref(lsGetRaw(LS.API_KEY) || '')
 const baseUrl = 'https://api.deepseek.com/v1'
 
 // 模型:下拉选常用的;选"自定义"时可手填任意 OpenAI 兼容模型名
@@ -13,16 +20,13 @@ const model = computed(() =>
   modelSelect.value === '__custom__' ? customModel.value.trim() : modelSelect.value
 )
 
-// —— RAG 学习调试 + 本轮 hits 缓存（多人格连点复用）——
-const ragDebugOn = ref(localStorage.getItem('rt_rag_debug') !== '0')
+// —— RAG 学习调试（悬浮窗）+ 本轮 hits 缓存 ——
+// ragFloatOpen：右下角小窗是否展开（不占主栏高度）
+const ragFloatOpen = ref(false)
 const lastRagDebug = ref(null)
 // 本轮首次检索成功后的 hits；用户再 Enter 或新开/切换对话时清空
 const roundRagHits = ref([])
 const roundRagQuery = ref('')
-
-function saveRagDebugFlag() {
-  localStorage.setItem('rt_rag_debug', ragDebugOn.value ? '1' : '0')
-}
 
 function clearRoundRagCache() {
   roundRagHits.value = []
@@ -70,6 +74,143 @@ function scoreClass(score) {
   return 'score-lo'
 }
 
+
+// —— 会话（Phase 0：local repo；账号期可换 Api repo）——
+const loading = ref(false)
+const {
+  conversations,
+  currentId,
+  messages,
+  sortedConversations,
+  saveConversation,
+  newConversation: _newConversation,
+  switchConversation: _switchConversation,
+  deleteConversation: _deleteConversation,
+  hydrateFromLocal,
+  hydrateFromCloudList,
+  setCloudSync: setConvCloudSync,
+  hydrateGuestFromLocal: convGuestLocal,
+} = useConversations()
+
+// —— Memory（composable + localMemoryRepo）——
+const {
+  memoryEnabled,
+  memFloatOpen,
+  memoryTab,
+  memoryDraft,
+  memoryDraftQuote,
+  memoryEditingId,
+  memoryEditText,
+  memoryProposing,
+  lastProposeDebug,
+  activeMemoryItems,
+  pendingMemoryItems,
+  archivedMemoryItems,
+  pendingMemoryCount,
+  loadMemoryItems,
+  saveMemoryEnabled,
+  memoryFactsForChat,
+  addMemoryActive,
+  addMemoryPending,
+  startEditMemory,
+  cancelEditMemory,
+  saveEditMemory,
+  confirmMemory,
+  rejectMemory,
+  archiveMemory,
+  restoreMemory,
+  proposeMemoriesFromSegment: _proposeMemoriesFromSegment,
+  setCloudSync: setMemCloudSync,
+  hydrateFromCloud: memHydrateCloud,
+  hydrateGuestFromLocal: memGuestLocal,
+} = useMemory({
+  getApiKey: () => apiKey.value,
+  getBaseUrl: () => baseUrl,
+  getModel: () => model.value,
+  getUserText: () => userTextSinceLastAssistant(),
+  isBusy: () => loading.value,
+})
+
+async function proposeMemoriesFromSegment() {
+  await _proposeMemoriesFromSegment()
+  ragFloatOpen.value = false
+}
+
+// —— 账号 ——
+const {
+  user,
+  isLoggedIn,
+  authOpen,
+  authMode,
+  authUsername,
+  authPassword,
+  authError,
+  authBusy,
+  importPromptOpen,
+  openAuth,
+  closeAuth,
+  submitAuth,
+  logout: _logout,
+  refreshMe,
+  hasLocalGuestData,
+  importLocalData,
+} = useAuth()
+
+async function afterLoginSuccess() {
+  setConvCloudSync(true)
+  setMemCloudSync(true)
+  try {
+    const list = await apiConvRepo.listFull()
+    hydrateFromCloudList(list)
+    memHydrateCloud(await apiMemRepo.loadAll())
+  } catch (e) {
+    console.warn('[auth] 拉取云端数据失败', e)
+    alert('登录成功，但拉取云端数据失败：' + (e.message || e))
+  }
+  if (hasLocalGuestData()) {
+    importPromptOpen.value = true
+  }
+}
+
+async function onSubmitAuth() {
+  const data = await submitAuth()
+  if (data) await afterLoginSuccess()
+}
+
+function onLogout() {
+  _logout()
+  setConvCloudSync(false)
+  setMemCloudSync(false)
+  // 回到本机缓存（可能是登录前的游客数据）
+  convGuestLocal()
+  memGuestLocal()
+  lastRequestedId.value = null
+  clearRoundRagCache()
+  lastRagDebug.value = null
+}
+
+async function onImportLocal(mode) {
+  try {
+    await importLocalData(mode)
+    const list = await apiConvRepo.listFull()
+    hydrateFromCloudList(list)
+    memHydrateCloud(await apiMemRepo.loadAll())
+    alert(mode === 'replace' ? '已用本机数据覆盖云端' : '已合并本机数据到账号')
+  } catch (e) {
+    alert('导入失败：' + (e.message || e))
+  }
+}
+
+function toggleMemFloat() {
+  memFloatOpen.value = !memFloatOpen.value
+  if (memFloatOpen.value) ragFloatOpen.value = false
+}
+
+function toggleRagFloat() {
+  ragFloatOpen.value = !ragFloatOpen.value
+  if (ragFloatOpen.value) memFloatOpen.value = false
+}
+
 // 人格:页面加载时从后端拉列表。点击卡片 = 请这位发言(不再多选排队)
 const personas = ref([])           // [{ id, name, emoji, desc }]
 // 自「上一条用户消息」以来,各人格被点名次数;>1 时追加「继续深入」指令
@@ -96,8 +237,7 @@ function resetSpeakCounts() {
 }
 
 const input = ref('')
-const messages = ref([])      // 当前对话的消息;每条:{ role, content, persona? }
-const loading = ref(false)
+// messages / loading 已由 useConversations + 上方 loading 提供
 const chatBox = ref(null)
 const stick = ref(true)   // 是否"粘"在底部自动跟随;用户往上翻时变 false
 
@@ -194,94 +334,42 @@ function pickLocalOpener(personaId) {
   return pack.lines[Math.floor(Math.random() * pack.lines.length)]
 }
 
-// —— 多对话持久化:存一个"对话列表",而不是单段对话 ——
-// 每段对话:{ id, title, updatedAt, messages: [...] };再单独记"当前打开的是哪段"
-const conversations = ref([])     // 所有对话
-const currentId = ref(null)       // 当前对话的 id
-const sortedConversations = computed(() =>
-  [...conversations.value].sort((a, b) => b.updatedAt - a.updatedAt)   // 最近活跃的排前面
-)
 
-function genId() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
-}
-function deriveTitle(msgs) {       // 用第一条用户消息当标题
-  const firstUser = msgs.find(m => m.role === 'user')
-  if (!firstUser) return '新对话'
-  return firstUser.content.replace(/\s+/g, ' ').trim().slice(0, 18) || '新对话'
-}
-function persistConversations() {
-  try { localStorage.setItem('rt_conversations', JSON.stringify(conversations.value)) } catch (e) {}
-}
-function saveCurrentId() {
-  try { localStorage.setItem('rt_current_id', currentId.value || '') } catch (e) {}
-}
-
-// 把当前 messages 同步进"当前对话"并存盘。每发一句、每个人格说完都调一次。
-function saveConversation() {
-  if (!currentId.value) {                 // 还没有当前对话就新建一个
-    currentId.value = genId()
-    conversations.value.unshift({ id: currentId.value, title: '', updatedAt: Date.now(), messages: messages.value })
-    saveCurrentId()
-  }
-  const conv = conversations.value.find(c => c.id === currentId.value)
-  if (conv) {
-    conv.messages = messages.value
-    conv.updatedAt = Date.now()
-    if (!conv.title) conv.title = deriveTitle(messages.value)
-  }
-  persistConversations()
-}
-
+// —— 会话操作包装（切换时清 RAG / 深入计数）——
 function newConversation() {
-  // 当前对话已经是空的,就别再建一堆空白对话了
-  const cur = conversations.value.find(c => c.id === currentId.value)
-  if (cur && cur.messages.length === 0) return
-  const id = genId()
-  conversations.value.unshift({ id, title: '', updatedAt: Date.now(), messages: [] })
-  currentId.value = id
-  messages.value = conversations.value[0].messages
-  saveCurrentId()
-  persistConversations()
-  stick.value = true
-  resetSpeakCounts()
-  lastRequestedId.value = null
-  clearRoundRagCache()
-  lastRagDebug.value = null
+  _newConversation({
+    resetSpeakCounts,
+    clearRoundRagCache,
+    onSwitch: () => {
+      stick.value = true
+      lastRequestedId.value = null
+      lastRagDebug.value = null
+    },
+  })
 }
 
 function switchConversation(id) {
-  if (id === currentId.value || loading.value) return   // 回复进行中不切换
-  currentId.value = id
-  const conv = conversations.value.find(c => c.id === id)
-  messages.value = conv ? conv.messages : []
-  saveCurrentId()
-  stick.value = true
-  resetSpeakCounts()
-  lastRequestedId.value = null
-  clearRoundRagCache()
-  lastRagDebug.value = null
-  scrollToBottom()
+  if (loading.value) return
+  const ok = _switchConversation(id, {
+    resetSpeakCounts,
+    clearRoundRagCache,
+    onSwitch: () => {
+      stick.value = true
+      lastRequestedId.value = null
+      lastRagDebug.value = null
+      scrollToBottom()
+    },
+  })
+  if (ok) scrollToBottom()
 }
 
 function deleteConversation(id) {
-  const i = conversations.value.findIndex(c => c.id === id)
-  if (i === -1) return
-  conversations.value.splice(i, 1)
-  if (id === currentId.value) {           // 删的是当前这段 → 切到最近一段或清空
-    if (conversations.value.length) {
-      const next = sortedConversations.value[0]
-      currentId.value = next.id
-      messages.value = next.messages
-    } else {
-      currentId.value = null
-      messages.value = []
-    }
-    saveCurrentId()
-    stick.value = true
-    scrollToBottom()
-  }
-  persistConversations()
+  _deleteConversation(id, {
+    onSwitch: () => {
+      stick.value = true
+      scrollToBottom()
+    },
+  })
 }
 
 // 每个人格的气泡底色 —— 想改颜色,改这里就行。
@@ -307,7 +395,7 @@ function isTalking(personaId) {
 }
 
 function saveKey() {
-  localStorage.setItem('rt_api_key', apiKey.value)
+  lsSetRaw(LS.API_KEY, apiKey.value)
 }
 
 // 用户滚动时判断:离底部够近(80px 内)就继续自动跟随,否则别打扰他往上看
@@ -379,24 +467,25 @@ function buildPersonaPayload(persona, continueCount) {
 }
 
 // 点名某人格：模型可选 search_knowledge；rag_query/rag_hits 仅作软提示与缓存
+// Memory：总开关开时附带 active 事实，后端写入 system【关于用户的已知事实】
 async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
   const hadNewUserText = !!(ragQuery && ragQuery.trim())
   try {
-    const res = await fetch('/api/chat', {
+    // apiFetch：统一 header（Phase 1 自动带 JWT）；流式仍读 res.body
+    const res = await apiFetch('/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      json: {
         messages: payload,
         api_key: apiKey.value,
         base_url: baseUrl,
         model: model.value,
         persona_id: personaId,
         present_ids: presentIdsFor(personaId),
-        // 软提示：本轮用户新话（不强制后端 search）
         rag_query: hadNewUserText ? ragQuery.trim() : '',
-        // 软缓存：本轮某人已 tool 搜过的 hits（模型可看可不看，也可再 search）
         rag_hits: roundRagHits.value,
-      }),
+        memory_enabled: memoryEnabled.value,
+        memory_facts: memoryFactsForChat(),
+      },
     })
     if (!res.ok) throw new Error('后端返回 ' + res.status)
 
@@ -491,42 +580,24 @@ async function requestPersona(personaId) {
 }
 
 onMounted(async () => {
-  // 1) 恢复对话列表 + 当前对话 id
-  try {
-    conversations.value = JSON.parse(localStorage.getItem('rt_conversations') || '[]')
-  } catch (e) { conversations.value = [] }
-  currentId.value = localStorage.getItem('rt_current_id') || null
-
-  // 2) 迁移:把旧版单段对话(rt_messages)转成一段,别让用户丢了
-  const legacy = localStorage.getItem('rt_messages')
-  if (legacy && conversations.value.length === 0) {
+  loadMemoryItems()
+  hydrateFromLocal()
+  // 若本机有 token，尝试恢复登录并拉云端
+  const me = await refreshMe()
+  if (me) {
+    setConvCloudSync(true)
+    setMemCloudSync(true)
     try {
-      const msgs = JSON.parse(legacy)
-      if (msgs && msgs.length) {
-        const id = genId()
-        conversations.value = [{ id, title: deriveTitle(msgs), updatedAt: Date.now(), messages: msgs }]
-        currentId.value = id
-        persistConversations()
-        saveCurrentId()
-      }
-    } catch (e) {}
-    localStorage.removeItem('rt_messages')
+      const list = await apiConvRepo.listFull()
+      hydrateFromCloudList(list)
+      memHydrateCloud(await apiMemRepo.loadAll())
+    } catch (e) {
+      console.warn('[auth] 恢复会话失败', e)
+    }
   }
-
-  // 3) 载入当前对话的消息
-  let cur = conversations.value.find(c => c.id === currentId.value)
-  if (!cur && conversations.value.length) {        // 没有有效的当前 id 就用最近一段
-    cur = sortedConversations.value[0]
-    currentId.value = cur.id
-    saveCurrentId()
-  }
-  if (cur) messages.value = cur.messages
-  await scrollToBottom()   // 滚到最新消息(底部)
-
-  // 4) 拉人格列表(只用于展示与点名,不再默认勾选排队)
+  await scrollToBottom()
   try {
-    const res = await fetch('/api/personas')
-    personas.value = await res.json()
+    personas.value = await apiGetJson('/api/personas')
   } catch (e) {
     console.error('拉取人格列表失败,后端开了吗?', e)
   }
@@ -580,60 +651,24 @@ onMounted(async () => {
           </select>
           <input v-if="modelSelect === '__custom__'" v-model="customModel" class="custom-model"
                  placeholder="模型名,如 deepseek-v4-flash" />
+          <!-- Memory 总开关：关则不写不注入；本机已存条目保留 -->
+          <label class="mem-switch" title="跨会话记忆总开关">
+            <input type="checkbox" v-model="memoryEnabled" @change="saveMemoryEnabled" />
+            <span>记忆</span>
+          </label>
+          <!-- 账号：游客可聊；登录后对话+记忆上云 -->
+          <template v-if="isLoggedIn">
+            <span class="auth-user" :title="'已登录 ' + user.username">{{ user.username }}</span>
+            <button type="button" class="auth-btn ghost" @click="onLogout">登出</button>
+          </template>
+          <template v-else>
+            <button type="button" class="auth-btn" @click="openAuth('login')">登录</button>
+            <button type="button" class="auth-btn primary" @click="openAuth('register')">注册</button>
+          </template>
         </div>
       </header>
 
-      <p class="hint">先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场(不耗 token)</p>
-
-      <!-- RAG 学习面板：对照 query / 是否检索 / 命中分数 -->
-      <details class="rag-debug" :open="ragDebugOn">
-        <summary class="rag-debug-sum">
-          <label class="rag-debug-toggle" @click.stop>
-            <input type="checkbox" v-model="ragDebugOn" @change="saveRagDebugFlag" />
-            RAG 调试
-          </label>
-          <span class="rag-debug-hint">学习用 · 看检索差别</span>
-        </summary>
-        <div v-if="ragDebugOn" class="rag-debug-body">
-          <div class="rag-debug-block">
-            <div class="rag-debug-label">① 待检索 rag_query（上次 AI 之后的用户话，点卡时送出）</div>
-            <pre class="rag-debug-pre">{{ pendingRagQuery || '（空 → 点卡将跳过检索，例如刚听完 AI 又没新输入）' }}</pre>
-          </div>
-          <div class="rag-debug-block" v-if="lastRagDebug">
-            <div class="rag-debug-label">
-              ② 上次点卡结果
-              <span :class="['rag-badge', lastRagDebug.injected ? 'ok' : 'skip']">
-                {{ lastRagDebug.injected ? '已注入 system' : '未注入' }}
-              </span>
-            </div>
-            <p class="rag-debug-meta">
-              {{ lastRagDebug.reason }}
-              <template v-if="lastRagDebug.mode"> · mode={{ lastRagDebug.mode }}</template>
-              · TOP_K={{ lastRagDebug.top_k }}
-              · 阈值={{ lastRagDebug.threshold }}
-              <template v-if="lastRagDebug.persona_id"> · 人格={{ lastRagDebug.persona_id }}</template>
-            </p>
-            <pre v-if="lastRagDebug.query" class="rag-debug-pre">query: {{ lastRagDebug.query }}</pre>
-            <p v-if="roundRagHits.length && !pendingRagQuery" class="rag-debug-meta">
-              本轮缓存 hits：{{ roundRagHits.length }} 条
-              <template v-if="roundRagQuery">（来自 query：{{ roundRagQuery.slice(0, 40) }}{{ roundRagQuery.length > 40 ? '…' : '' }}）</template>
-              — 无新输入再点卡将 <b>reuse</b>
-            </p>
-            <ul v-if="lastRagDebug.hits && lastRagDebug.hits.length" class="rag-hits">
-              <li v-for="(h, i) in lastRagDebug.hits" :key="i">
-                <span :class="['rag-score', scoreClass(h.score)]">{{ h.score }}</span>
-                <span class="rag-hit-text">{{ h.text }}</span>
-              </li>
-            </ul>
-            <p v-else class="rag-debug-empty">无命中片段</p>
-          </div>
-          <p v-else class="rag-debug-empty">点一次人格卡片后，这里会显示检索详情</p>
-          <p class="rag-debug-tip">
-            对照：mode=tool_call 表示模型调了 search；mode=no_tool 表示直接回。
-            Yuzuha 可能不搜；再点 Vito 仍可自己选搜。有缓存时 system 会带「本轮检索缓存」软提示。
-          </p>
-        </div>
-      </details>
+      <p class="hint">先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场(不耗 token) · 右下角可开记忆/RAG 小窗</p>
 
       <div class="personas">
         <button v-for="p in personas" :key="p.id" type="button"
@@ -692,6 +727,277 @@ onMounted(async () => {
         </button>
       </form>
     </main>
+
+    <!-- ========== 右下角悬浮：不占主栏布局 ========== -->
+    <div class="float-dock" aria-label="工具小窗">
+      <!-- 记忆 FAB：有待确认时显示角标 -->
+      <button type="button" class="float-fab"
+              :class="{ on: memFloatOpen, dim: !memoryEnabled }"
+              :title="memoryEnabled ? '打开记忆 / 申请单' : '先在设置打开「记忆」开关，或点此查看说明'"
+              @click="toggleMemFloat">
+        记忆
+        <span v-if="memoryEnabled && pendingMemoryCount" class="float-fab-badge">
+          {{ pendingMemoryCount > 9 ? '9+' : pendingMemoryCount }}
+        </span>
+      </button>
+      <button type="button" class="float-fab" :class="{ on: ragFloatOpen }"
+              title="RAG / Tool 调试" @click="toggleRagFloat">
+        RAG
+      </button>
+    </div>
+
+    <!-- Memory 悬浮窗 -->
+    <div v-if="memFloatOpen" class="float-win mem-float" role="dialog" aria-label="记忆">
+      <header class="float-win-head">
+        <strong>记忆</strong>
+        <span class="float-win-sub">
+          <template v-if="memoryEnabled">
+            {{ activeMemoryItems.length }} 在用
+            <template v-if="pendingMemoryCount"> · {{ pendingMemoryCount }} 待确认</template>
+          </template>
+          <template v-else>总开关已关</template>
+        </span>
+        <button type="button" class="float-win-close" @click="memFloatOpen = false" title="关闭">×</button>
+      </header>
+
+      <div class="float-win-body">
+        <p v-if="!memoryEnabled" class="mem-tip">
+          请先在顶部勾选「记忆」总开关。关闭时不会注入人格、也不会写入；本机已有数据会保留。
+        </p>
+        <template v-else>
+          <p class="mem-tip">
+            <b>我的记忆</b>点卡时注入；
+            <b>申请单</b>确认后才入库（pending 不注入）。
+            忽略 → rejected，后端 M4 防重复问。
+          </p>
+
+          <!-- P3：对本段用户话模型抽取 → 申请单 -->
+          <div class="mem-propose-block">
+            <button type="button" class="mem-btn primary mem-btn-block"
+                    :disabled="memoryProposing || loading || !pendingRagQuery"
+                    :title="pendingRagQuery
+                      ? '用上次 AI 之后的用户话调用模型抽取（耗 1 次 API）'
+                      : '本段无用户新话，先 Enter 写日记'"
+                    @click="proposeMemoriesFromSegment">
+              {{ memoryProposing ? '抽取中…' : '生成本段申请' }}
+            </button>
+            <pre v-if="pendingRagQuery" class="mem-segment-pre" title="将作为 user_text 送给 propose">{{ pendingRagQuery }}</pre>
+            <p v-else class="mem-empty">本段用户话为空时无法抽取（与 rag_query 同源）。</p>
+            <div v-if="lastProposeDebug" class="mem-propose-debug">
+              <p class="mem-tip">{{ lastProposeDebug.reason }}
+                <template v-if="lastProposeDebug.extract_note"> · {{ lastProposeDebug.extract_note }}</template>
+              </p>
+              <ul v-if="lastProposeDebug.dropped && lastProposeDebug.dropped.length" class="mem-dropped">
+                <li v-for="(d, i) in lastProposeDebug.dropped" :key="i">
+                  <span class="mem-drop-reason">{{ d.reason }}</span>
+                  {{ d.fact_text || '（空）' }}
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- 手动写入：直接记入 / 进申请单 -->
+          <div class="mem-add-block">
+            <input v-model="memoryDraft" class="mem-input" maxlength="120"
+                   placeholder="短事实，如：近期上夜班"
+                   @keydown.enter.prevent="addMemoryPending" />
+            <input v-model="memoryDraftQuote" class="mem-input mem-input-quote" maxlength="200"
+                   placeholder="可选：对应原话摘录（申请单文案用）" />
+            <div class="mem-add-row">
+              <button type="button" class="mem-btn" :disabled="!memoryDraft.trim()"
+                      @click="addMemoryPending" title="进入申请单，确认后才注入">
+                加入申请单
+              </button>
+              <button type="button" class="mem-btn" :disabled="!memoryDraft.trim()"
+                      @click="addMemoryActive" title="跳过申请单，立即 active">
+                直接记入
+              </button>
+            </div>
+          </div>
+
+          <div class="mem-tabs">
+            <button type="button" :class="['mem-tab', { on: memoryTab === 'active' }]"
+                    @click="memoryTab = 'active'">我的记忆</button>
+            <button type="button" :class="['mem-tab', { on: memoryTab === 'pending' }]"
+                    @click="memoryTab = 'pending'">
+              申请单
+              <span v-if="pendingMemoryCount" class="mem-badge">{{ pendingMemoryCount }}</span>
+            </button>
+            <button type="button" :class="['mem-tab', { on: memoryTab === 'archived' }]"
+                    @click="memoryTab = 'archived'">已归档</button>
+          </div>
+
+          <!-- Tab：active -->
+          <template v-if="memoryTab === 'active'">
+            <ul v-if="activeMemoryItems.length" class="mem-list">
+              <li v-for="item in activeMemoryItems" :key="item.id" class="mem-item">
+                <template v-if="memoryEditingId === item.id">
+                  <input v-model="memoryEditText" class="mem-input" maxlength="120"
+                         @keydown.enter.prevent="saveEditMemory(item.id)"
+                         @keydown.escape="cancelEditMemory" />
+                  <button type="button" class="mem-btn" @click="saveEditMemory(item.id)">保存</button>
+                  <button type="button" class="mem-btn ghost" @click="cancelEditMemory">取消</button>
+                </template>
+                <template v-else>
+                  <span class="mem-text">{{ item.fact_text }}</span>
+                  <button type="button" class="mem-btn ghost" @click="startEditMemory(item)">改</button>
+                  <button type="button" class="mem-btn ghost" title="归档后不再注入"
+                          @click="archiveMemory(item.id)">档</button>
+                </template>
+              </li>
+            </ul>
+            <p v-else class="mem-empty">暂无已确认记忆。可从申请单确认，或点「直接记入」。</p>
+          </template>
+
+          <!-- Tab：pending 申请单 -->
+          <template v-else-if="memoryTab === 'pending'">
+            <ul v-if="pendingMemoryItems.length" class="mem-list">
+              <li v-for="item in pendingMemoryItems" :key="item.id" class="mem-item mem-item-pending">
+                <div class="mem-pending-main">
+                  <p class="mem-prompt">{{ item.prompt_to_user || '要记入这条吗？' }}</p>
+                  <template v-if="memoryEditingId === item.id">
+                    <input v-model="memoryEditText" class="mem-input" maxlength="120"
+                           @keydown.enter.prevent="saveEditMemory(item.id)"
+                           @keydown.escape="cancelEditMemory" />
+                    <div class="mem-add-row">
+                      <button type="button" class="mem-btn" @click="saveEditMemory(item.id)">保存文案</button>
+                      <button type="button" class="mem-btn ghost" @click="cancelEditMemory">取消</button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <p class="mem-fact-line">
+                      整理为：<b>{{ item.fact_text }}</b>
+                      <span v-if="item.action_hint === 'update'" class="mem-hint-tag">更新旧条</span>
+                      <span v-else-if="item.origin === 'propose'" class="mem-hint-tag soft">模型提案</span>
+                    </p>
+                    <div class="mem-add-row">
+                      <button type="button" class="mem-btn primary" @click="confirmMemory(item.id)">
+                        {{ item.action_hint === 'update' ? '确认更新' : '确认记入' }}
+                      </button>
+                      <button type="button" class="mem-btn ghost" @click="startEditMemory(item)">改文案</button>
+                      <button type="button" class="mem-btn ghost" @click="rejectMemory(item.id)"
+                              title="忽略后进入 rejected，M4 防重复问">
+                        忽略
+                      </button>
+                    </div>
+                  </template>
+                </div>
+              </li>
+            </ul>
+            <p v-else class="mem-empty">申请单为空。用「加入申请单」试流程；P3 起模型提案也会出现在这里。</p>
+          </template>
+
+          <!-- Tab：archived -->
+          <template v-else>
+            <ul v-if="archivedMemoryItems.length" class="mem-list archived">
+              <li v-for="item in archivedMemoryItems" :key="item.id" class="mem-item">
+                <span class="mem-text muted">{{ item.fact_text }}</span>
+                <button type="button" class="mem-btn ghost" @click="restoreMemory(item.id)">恢复</button>
+              </li>
+            </ul>
+            <p v-else class="mem-empty">没有已归档条目。</p>
+          </template>
+        </template>
+      </div>
+    </div>
+
+    <!-- 登录 / 注册 -->
+    <div v-if="authOpen" class="auth-mask" @click.self="closeAuth">
+      <div class="auth-modal" role="dialog" aria-label="账号">
+        <header class="auth-modal-head">
+          <strong>{{ authMode === 'register' ? '注册' : '登录' }}</strong>
+          <button type="button" class="float-win-close" @click="closeAuth">×</button>
+        </header>
+        <p class="auth-tip">
+          游客可不登录使用（数据在本机）。登录后对话与记忆同步到服务器，API key 仍只存在本机。
+        </p>
+        <label class="auth-field">用户名
+          <input v-model="authUsername" autocomplete="username" maxlength="32"
+                 placeholder="3–32 位字母数字下划线" @keydown.enter.prevent="onSubmitAuth" />
+        </label>
+        <label class="auth-field">密码
+          <input v-model="authPassword" type="password" autocomplete="current-password"
+                 placeholder="至少 6 位" @keydown.enter.prevent="onSubmitAuth" />
+        </label>
+        <p v-if="authError" class="auth-error">{{ authError }}</p>
+        <div class="auth-actions">
+          <button type="button" class="auth-btn primary" :disabled="authBusy" @click="onSubmitAuth">
+            {{ authBusy ? '…' : (authMode === 'register' ? '注册并登录' : '登录') }}
+          </button>
+          <button type="button" class="auth-btn ghost" :disabled="authBusy"
+                  @click="authMode = authMode === 'register' ? 'login' : 'register'">
+            {{ authMode === 'register' ? '已有账号？去登录' : '没有账号？去注册' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 导入本机游客数据 -->
+    <div v-if="importPromptOpen" class="auth-mask">
+      <div class="auth-modal" role="dialog" aria-label="导入本机数据">
+        <header class="auth-modal-head">
+          <strong>导入本机数据？</strong>
+          <button type="button" class="float-win-close" @click="importPromptOpen = false">×</button>
+        </header>
+        <p class="auth-tip">
+          检测到本机有游客对话或记忆。可合并到当前账号，或用本机数据覆盖云端，也可跳过。
+        </p>
+        <div class="auth-actions col">
+          <button type="button" class="auth-btn primary" @click="onImportLocal('merge')">合并导入</button>
+          <button type="button" class="auth-btn" @click="onImportLocal('replace')">覆盖云端</button>
+          <button type="button" class="auth-btn ghost" @click="importPromptOpen = false">跳过</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RAG 调试悬浮窗 -->
+    <div v-if="ragFloatOpen" class="float-win rag-float" role="dialog" aria-label="RAG 调试">
+      <header class="float-win-head">
+        <strong>RAG 调试</strong>
+        <span class="float-win-sub">Tool / 检索 · 学习用</span>
+        <button type="button" class="float-win-close" @click="ragFloatOpen = false" title="关闭">×</button>
+      </header>
+      <div class="float-win-body rag-debug-body">
+        <div class="rag-debug-block">
+          <div class="rag-debug-label">① 待检索 rag_query（上次 AI 之后的用户话）</div>
+          <pre class="rag-debug-pre">{{ pendingRagQuery || '（空 → 无新用户话时模型多靠剧本/缓存）' }}</pre>
+        </div>
+        <div class="rag-debug-block" v-if="lastRagDebug">
+          <div class="rag-debug-label">
+            ② 上次点卡结果
+            <span :class="['rag-badge', lastRagDebug.injected ? 'ok' : 'skip']">
+              {{ lastRagDebug.injected ? '有 hits/注入痕迹' : '未注入知识' }}
+            </span>
+          </div>
+          <p class="rag-debug-meta">
+            {{ lastRagDebug.reason }}
+            <template v-if="lastRagDebug.mode"> · mode={{ lastRagDebug.mode }}</template>
+            · TOP_K={{ lastRagDebug.top_k }}
+            · 阈值={{ lastRagDebug.threshold }}
+            <template v-if="lastRagDebug.persona_id"> · 人格={{ lastRagDebug.persona_id }}</template>
+          </p>
+          <pre v-if="lastRagDebug.query" class="rag-debug-pre">query: {{ lastRagDebug.query }}</pre>
+          <p v-if="roundRagHits.length && !pendingRagQuery" class="rag-debug-meta">
+            本轮缓存 hits：{{ roundRagHits.length }} 条
+            <template v-if="roundRagQuery">
+              （{{ roundRagQuery.slice(0, 40) }}{{ roundRagQuery.length > 40 ? '…' : '' }}）
+            </template>
+          </p>
+          <ul v-if="lastRagDebug.hits && lastRagDebug.hits.length" class="rag-hits">
+            <li v-for="(h, i) in lastRagDebug.hits" :key="i">
+              <span :class="['rag-score', scoreClass(h.score)]">{{ h.score }}</span>
+              <span class="rag-hit-text">{{ h.text }}</span>
+            </li>
+          </ul>
+          <p v-else class="rag-debug-empty">无命中片段</p>
+        </div>
+        <p v-else class="rag-debug-empty">点一次人格卡片后，这里显示检索/Tool 详情</p>
+        <p class="rag-debug-tip">
+          mode=tool_call：模型调了 search；mode=no_tool：直接回。
+          与「记忆」无关——记忆是用户确认的跨会话事实。
+        </p>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -828,32 +1134,245 @@ body { background: #c8b89a; }
 .settings input:focus, .settings select:focus { border-color: var(--accent); background: #fff; }
 .settings .model { flex: 0 0 auto; cursor: pointer; }
 .settings .custom-model { flex: 0 0 140px; }
-/* ---- RAG 学习调试面板 ---- */
-.rag-debug {
-  margin: 0 0 10px;
-  border: 2px solid var(--line-soft);
-  border-radius: var(--radius-sm);
-  background: rgba(255, 253, 245, 0.9);
-  font-size: 12px;
-  color: var(--ink);
+.mem-switch {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 10px; border: 2px solid var(--line-soft); border-radius: var(--radius-sm);
+  background: #fffdf5; font-size: 13px; font-weight: 700; color: var(--wood-dark);
+  cursor: pointer; white-space: nowrap; user-select: none;
 }
-.rag-debug-sum {
-  list-style: none;
+.mem-switch:has(input:checked) {
+  border-color: var(--accent); background: var(--accent-soft);
+}
+.mem-switch input { margin: 0; cursor: pointer; }
+.auth-user {
+  flex: 0 0 auto; font-size: 12px; font-weight: 700; color: var(--wood-dark);
+  max-width: 7em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 6px 4px;
+}
+.auth-btn {
+  flex: 0 0 auto; padding: 6px 10px; border: 2px solid var(--line-soft);
+  border-radius: var(--radius-sm); background: #fffdf5; font: inherit;
+  font-weight: 700; font-size: 12px; cursor: pointer; color: var(--ink);
+}
+.auth-btn.primary {
+  background: var(--wood); color: #f4e8c8; border-color: var(--wood-dark);
+}
+.auth-btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.auth-btn:hover:not(:disabled) { filter: brightness(0.98); }
+.auth-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.auth-mask {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(40, 30, 20, 0.45);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+}
+.auth-modal {
+  width: min(360px, 100%);
+  background: var(--panel);
+  border: 3px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 12px 14px 16px;
+}
+.auth-modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 8px;
+}
+.auth-tip { margin: 0 0 10px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.auth-field {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 12px; font-weight: 700; margin-bottom: 8px; color: var(--wood-dark);
+}
+.auth-field input {
+  padding: 8px 10px; border: 2px solid var(--line-soft); border-radius: var(--radius-sm);
+  font: inherit; font-weight: 500; background: #fff;
+}
+.auth-error { margin: 0 0 8px; color: #a03030; font-size: 12px; font-weight: 700; }
+.auth-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.auth-actions.col { flex-direction: column; }
+
+/* ---- 右下角悬浮 dock + 小窗（Memory / RAG 共用壳） ---- */
+.float-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-end;
+}
+.float-fab {
+  position: relative;
+  min-width: 52px;
+  padding: 10px 14px;
+  border: 3px solid var(--wood-dark);
+  border-radius: 999px;
+  background: var(--wood);
+  color: #f4e8c8;
+  font: inherit;
+  font-weight: 800;
+  font-size: 13px;
   cursor: pointer;
-  padding: 6px 10px;
+  box-shadow: var(--shadow);
+}
+.float-fab:hover { filter: brightness(1.08); }
+.float-fab.on {
+  background: var(--accent);
+  border-color: #2a4a30;
+  color: #f4fff0;
+}
+.float-fab.dim { opacity: 0.72; }
+.float-fab-badge {
+  position: absolute;
+  top: -6px; right: -6px;
+  min-width: 18px; height: 18px; padding: 0 4px;
+  border-radius: 9px;
+  background: #c44; color: #fff;
+  font-size: 10px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center;
+  border: 2px solid #fff;
+}
+.float-win {
+  position: fixed;
+  right: 16px;
+  bottom: 120px;
+  z-index: 41;
+  width: min(380px, calc(100vw - 24px));
+  max-height: min(62vh, 520px);
+  display: flex;
+  flex-direction: column;
+  border: 3px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 6px 6px 0 rgba(58, 46, 34, 0.2);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.mem-float { background: #f3f7e8; }
+.rag-float { background: #fffdf6; }
+.float-win-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-weight: 700;
-  color: var(--wood-dark);
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 2px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.45);
 }
-.rag-debug-sum::-webkit-details-marker { display: none; }
-.rag-debug-toggle {
-  display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 700;
+.float-win-head strong { font-size: 13px; }
+.float-win-sub { flex: 1; font-size: 11px; color: var(--muted); font-weight: 500; }
+.float-win-close {
+  border: none; background: transparent; color: var(--muted);
+  font-size: 20px; line-height: 1; cursor: pointer; padding: 0 4px;
 }
-.rag-debug-hint { font-weight: 500; color: var(--muted); font-size: 11px; }
-.rag-debug-body { padding: 0 10px 10px; border-top: 1px dashed var(--line-soft); }
+.float-win-close:hover { color: var(--ink); }
+.float-win-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px 12px;
+}
+
+/* Memory 窗内控件 */
+.mem-tip { margin: 0 0 8px; color: var(--muted); line-height: 1.45; font-size: 11.5px; }
+.mem-propose-block {
+  margin-bottom: 10px; padding: 8px;
+  border: 2px dashed var(--line-soft); border-radius: var(--radius-sm);
+  background: rgba(255,255,255,.5);
+}
+.mem-btn-block { width: 100%; justify-content: center; }
+.mem-segment-pre {
+  margin: 6px 0 0; padding: 6px 8px; max-height: 64px; overflow-y: auto;
+  background: #fff; border: 1px solid var(--line-soft); border-radius: 3px;
+  white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 11px;
+  color: var(--ink);
+}
+.mem-propose-debug { margin-top: 6px; }
+.mem-dropped {
+  margin: 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted);
+}
+.mem-dropped li {
+  padding: 4px 6px; background: #fff; border: 1px solid var(--line-soft); border-radius: 3px;
+  word-break: break-word;
+}
+.mem-drop-reason {
+  display: inline-block; margin-right: 6px; font-weight: 800; font-size: 10px;
+  color: #8a4030; background: #f5e0d8; padding: 0 4px; border-radius: 2px;
+}
+.mem-hint-tag {
+  display: inline-block; margin-left: 6px; font-size: 10px; font-weight: 800;
+  padding: 0 5px; border-radius: 3px; background: #e8d4a8; color: #5a4010;
+}
+.mem-hint-tag.soft { background: #d8e8f0; color: #2a4a60; }
+.mem-add-block { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.mem-add-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.mem-input {
+  width: 100%; min-width: 0; padding: 7px 9px;
+  border: 2px solid var(--line-soft); border-radius: var(--radius-sm);
+  background: #fff; font: inherit; color: var(--ink); outline: none;
+  box-sizing: border-box;
+}
+.mem-input-quote { font-size: 11.5px; }
+.mem-input:focus { border-color: var(--accent); }
+.mem-btn {
+  flex: 0 0 auto; padding: 6px 10px; border: 2px solid var(--line-soft);
+  border-radius: var(--radius-sm); background: #fffdf5; font: inherit;
+  font-weight: 700; font-size: 12px; cursor: pointer; color: var(--ink);
+}
+.mem-btn:hover:not(:disabled) { filter: brightness(0.98); border-color: var(--line); }
+.mem-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.mem-btn.primary {
+  background: var(--wood); color: #f4e8c8; border-color: var(--wood-dark);
+}
+.mem-btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.mem-btn.ghost:hover { color: var(--ink); background: rgba(255,255,255,.5); }
+.mem-tabs {
+  display: flex; gap: 4px; margin-bottom: 8px;
+  border-bottom: 2px solid var(--line-soft); padding-bottom: 6px;
+}
+.mem-tab {
+  border: 2px solid transparent; background: transparent;
+  padding: 4px 8px; border-radius: var(--radius-sm);
+  font: inherit; font-size: 12px; font-weight: 700; color: var(--muted); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.mem-tab.on {
+  color: var(--ink); background: #fff; border-color: var(--line-soft);
+}
+.mem-badge {
+  font-size: 10px; font-weight: 800; padding: 0 5px; border-radius: 8px;
+  background: #e8a0a0; color: #5a2020;
+}
+.mem-list {
+  margin: 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.mem-list.archived { opacity: 0.92; }
+.mem-item {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px; background: #fff; border: 1px solid var(--line-soft);
+  border-radius: 3px;
+}
+.mem-item-pending {
+  flex-direction: column; align-items: stretch;
+  background: #fffef6;
+}
+.mem-pending-main { display: flex; flex-direction: column; gap: 6px; }
+.mem-prompt {
+  margin: 0; line-height: 1.45; color: var(--wood-dark); font-size: 12px;
+}
+.mem-fact-line { margin: 0; font-size: 12px; color: var(--muted); }
+.mem-text { flex: 1; min-width: 0; line-height: 1.4; word-break: break-word; }
+.mem-text.muted, .muted { color: var(--muted); }
+.mem-empty { margin: 4px 0 0; color: var(--muted); line-height: 1.4; }
+
+/* RAG 窗内（沿用原调试样式，去掉占位 margin） */
+.rag-debug-body { font-size: 12px; }
 .rag-debug-block { margin-top: 8px; }
+.rag-debug-block:first-child { margin-top: 0; }
 .rag-debug-label {
   font-weight: 700; margin-bottom: 4px;
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -862,7 +1381,7 @@ body { background: #c8b89a; }
 .rag-debug-pre {
   margin: 0; padding: 6px 8px; background: #fff; border: 1px solid var(--line-soft);
   border-radius: 3px; white-space: pre-wrap; word-break: break-word;
-  max-height: 88px; overflow-y: auto; font-family: inherit; font-size: 12px;
+  max-height: 100px; overflow-y: auto; font-family: inherit; font-size: 12px;
 }
 .rag-debug-empty, .rag-debug-tip {
   margin: 6px 0 0; color: var(--muted); line-height: 1.4;

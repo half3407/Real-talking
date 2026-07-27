@@ -16,8 +16,7 @@ dist/
 .idea/
 .DS_Store
 
-# Claude Code 本地配置(工具用,不属于 app)
-.claude/
+
 
 # 本地笔记/面试稿等,不上传
 docs/
@@ -25,3 +24,8 @@ docs/
 # RAG 向量库本地数据（seed 后生成，勿提交）
 backend/rag/chroma_data/
 backend/rag/chroma_data_v2/
+
+# 账号 SQLite（用户对话与记忆）
+backend/data/app.db
+backend/data/*.db
+backend/main.py.bak*
