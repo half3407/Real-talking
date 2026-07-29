@@ -14,6 +14,7 @@ from auth.deps import get_current_user
 from auth.jwt_util import create_access_token
 from auth.password import hash_password, verify_password
 from db import get_connection
+from db import repo_profile as profile_repo
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -26,10 +27,16 @@ class AuthBody(BaseModel):
 
 
 def _token_response(user_id: str, username: str) -> dict:
+    prof = profile_repo.get_profile(user_id) or {
+        "id": user_id,
+        "username": username,
+        "display_name": username,
+        "avatar_id": 1,
+    }
     return {
         "access_token": create_access_token(user_id, username),
         "token_type": "bearer",
-        "user": {"id": user_id, "username": username},
+        "user": prof,
     }
 
 
@@ -52,9 +59,10 @@ def register(body: AuthBody):
     try:
         with get_connection() as conn:
             conn.execute(
-                "INSERT INTO users (id, username, password_hash, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (uid, username, pw_hash, now, now),
+                "INSERT INTO users "
+                "(id, username, password_hash, display_name, avatar_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, ?, ?)",
+                (uid, username, pw_hash, username, now, now),
             )
             conn.execute(
                 "INSERT INTO user_settings (user_id, memory_enabled) VALUES (?, 0)",
@@ -87,4 +95,8 @@ def login(body: AuthBody):
 
 @router.get("/me")
 def me(user: dict = Depends(get_current_user)):
-    return user
+    """返回含 display_name / avatar_id 的资料。"""
+    prof = profile_repo.get_profile(user["id"])
+    if not prof:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return prof

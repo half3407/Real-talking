@@ -9,8 +9,37 @@ from pydantic import BaseModel, Field
 from auth.deps import get_current_user
 from db import repo_conversations as conv_repo
 from db import repo_memory as mem_repo
+from db import repo_profile as profile_repo
 
 router = APIRouter(prefix="/api/me", tags=["me"])
+
+
+# ── 个人形象（显示名 + 预设头像）──────────────────────
+
+
+class ProfileBody(BaseModel):
+    display_name: str | None = None
+    avatar_id: int | None = None
+
+
+@router.get("/profile")
+def get_profile(user: dict = Depends(get_current_user)):
+    prof = profile_repo.get_profile(user["id"])
+    if not prof:
+        raise HTTPException(404, "用户不存在")
+    return prof
+
+
+@router.put("/profile")
+def put_profile(body: ProfileBody, user: dict = Depends(get_current_user)):
+    try:
+        return profile_repo.update_profile(
+            user["id"],
+            display_name=body.display_name,
+            avatar_id=body.avatar_id,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # ── 对话 ──────────────────────────────────────────────

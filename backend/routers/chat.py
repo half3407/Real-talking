@@ -47,6 +47,16 @@ def chat(req: ChatRequest):
         req.memory_facts,
         query=req.rag_query or "",
     )
+    # 用户称呼（显示名）：只进文字提示，不传头像
+    name = (req.user_display_name or "").strip()
+    if name:
+        name_short = name[:24]
+        user_name_appendix = (
+            f"\n\n【用户称呼】请将用户视为「{name_short}」。"
+            f"在合适时可用这个名字自然称呼对方；不要过度重复，也不要编造对方没说过的身份。"
+        )
+    else:
+        user_name_appendix = ""
 
     system_prompt = (
         persona["prompt"]
@@ -59,6 +69,7 @@ def chat(req: ChatRequest):
         + TOOL_USAGE_HINT
         + soft_ctx
         + memory_appendix
+        + user_name_appendix
     )
 
     messages = [{"role": "system", "content": system_prompt}]

@@ -10,7 +10,9 @@ export const LS = {
   MESSAGES_LEGACY: 'rt_messages',
   MEMORY_ENABLED: 'rt_memory_enabled',
   MEMORY_ITEMS: 'rt_memory_items',
-  TOKEN: 'rt_token', // Phase 1 预留
+  TOKEN: 'rt_token',
+  DISPLAY_NAME: 'rt_display_name',
+  AVATAR_ID: 'rt_avatar_id',
 }
 
 /** 短 id，会话 / memory 共用 */

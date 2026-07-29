@@ -5,6 +5,7 @@ import { apiGetJson, apiFetch } from './api/client.js'
 import { useConversations } from './composables/useConversations.js'
 import { useMemory } from './composables/useMemory.js'
 import { useAuth } from './composables/useAuth.js'
+import { useProfile, avatarUrl } from './composables/useProfile.js'
 import * as apiConvRepo from './repos/apiConversationsRepo.js'
 import * as apiMemRepo from './repos/apiMemoryRepo.js'
 
@@ -62,6 +63,11 @@ function openAuthFromMe(mode) {
 function logoutFromMe() {
   closeMeMenu()
   onLogout()
+}
+
+function openProfileFromMe() {
+  closeMeMenu()
+  openProfile()
 }
 
 function clearRoundRagCache() {
@@ -236,9 +242,27 @@ const {
   importLocalData,
 } = useAuth()
 
-async function afterLoginSuccess() {
+const {
+  catalog,
+  displayName,
+  avatarId,
+  avatarSrc,
+  draftName,
+  draftAvatarId,
+  draftAvatarSrc,
+  profileOpen,
+  profileBusy,
+  profileError,
+  openProfile,
+  closeProfile,
+  saveProfile,
+  hydrateFromUser,
+} = useProfile()
+
+async function afterLoginSuccess(userFromAuth) {
   setConvCloudSync(true)
   setMemCloudSync(true)
+  if (userFromAuth) hydrateFromUser(userFromAuth)
   try {
     const list = await apiConvRepo.listFull()
     hydrateFromCloudList(list)
@@ -254,7 +278,7 @@ async function afterLoginSuccess() {
 
 async function onSubmitAuth() {
   const data = await submitAuth()
-  if (data) await afterLoginSuccess()
+  if (data) await afterLoginSuccess(data.user)
 }
 
 function onLogout() {
@@ -267,6 +291,10 @@ function onLogout() {
   lastRequestedId.value = null
   clearRoundRagCache()
   lastRagDebug.value = null
+}
+
+async function onSaveProfile() {
+  await saveProfile({ isLoggedIn: isLoggedIn.value })
 }
 
 async function onImportLocal(mode) {
@@ -577,6 +605,8 @@ async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
         rag_hits: roundRagHits.value,
         memory_enabled: memoryEnabled.value,
         memory_facts: memoryFactsForChat(),
+        // 用户显示名 → AI 称呼（头像仅 UI，不上传模型）
+        user_display_name: displayName.value || '',
       },
     })
     if (!res.ok) throw new Error('后端返回 ' + res.status)
@@ -682,6 +712,7 @@ onMounted(async () => {
   if (me) {
     setConvCloudSync(true)
     setMemCloudSync(true)
+    hydrateFromUser(me)
     try {
       const list = await apiConvRepo.listFull()
       hydrateFromCloudList(list)
@@ -716,19 +747,26 @@ onMounted(async () => {
           type="button"
           class="rail-avatar me-btn"
           :class="{ on: meMenuOpen, pulse: memoryEnabled && pendingMemoryCount > 0 }"
-          :title="isLoggedIn ? ('我 · ' + user.username) : '我 · 菜单'"
+          :title="displayName + (isLoggedIn ? ' · 已登录' : ' · 菜单')"
           @click.stop="toggleMeMenu"
         >
-          我
+          <img class="me-avatar-img" :src="avatarSrc" :alt="displayName" draggable="false" />
           <span v-if="memoryEnabled && pendingMemoryCount" class="me-badge">
             {{ pendingMemoryCount > 9 ? '9+' : pendingMemoryCount }}
           </span>
         </button>
         <div v-if="meMenuOpen" class="me-menu" @click.stop>
           <div class="me-menu-head">
-            <template v-if="isLoggedIn">已登录 · {{ user.username }}</template>
-            <template v-else>游客模式</template>
+            <img class="me-menu-avatar" :src="avatarSrc" alt="" draggable="false" />
+            <div class="me-menu-head-text">
+              <div class="me-menu-name">{{ displayName }}</div>
+              <div class="me-menu-sub">
+                <template v-if="isLoggedIn">@{{ user.username }}</template>
+                <template v-else>游客</template>
+              </div>
+            </div>
           </div>
+          <button type="button" class="me-menu-item" @click="openProfileFromMe">个人中心</button>
           <button type="button" class="me-menu-item" @click="openMemoryFromMe">
             记忆
             <span v-if="pendingMemoryCount" class="me-menu-tag">{{ pendingMemoryCount }} 待确认</span>
@@ -827,6 +865,10 @@ onMounted(async () => {
               <img class="who-art" :src="portraitUrl(m.persona.id, 'card')"
                    :alt="m.persona.name" width="40" height="40" draggable="false" />
               <span class="who-name">{{ m.persona.name }}</span>
+            </div>
+            <div v-else-if="m.role === 'user'" class="who user-who">
+              <img class="who-art" :src="avatarSrc" :alt="displayName" width="40" height="40" draggable="false" />
+              <span class="who-name">{{ displayName }}</span>
             </div>
             {{ m.content || '…' }}
           </div>
@@ -1100,6 +1142,53 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- 个人中心：显示名 + 预设头像 -->
+    <div v-if="profileOpen" class="auth-mask" @click.self="closeProfile">
+      <div class="auth-modal profile-modal" role="dialog" aria-label="个人中心">
+        <header class="auth-modal-head">
+          <strong>个人中心</strong>
+          <button type="button" class="float-win-close" @click="closeProfile">×</button>
+        </header>
+        <p class="auth-tip">
+          显示名给自己看，也会给 AI 当称呼。头像从预设里选（不做上传）。
+          <template v-if="isLoggedIn">登录后保存到账号。</template>
+          <template v-else>游客仅保存在本机。</template>
+        </p>
+        <div class="profile-preview">
+          <img class="profile-preview-img" :src="draftAvatarSrc" alt="" draggable="false" />
+          <div class="profile-preview-meta">
+            <div class="profile-preview-name">{{ (draftName || '').trim() || '我' }}</div>
+            <div class="profile-preview-sub" v-if="isLoggedIn">登录名 @{{ user.username }}</div>
+          </div>
+        </div>
+        <label class="auth-field">显示名
+          <input v-model="draftName" maxlength="24" placeholder="例如：小明"
+                 @keydown.enter.prevent="onSaveProfile" />
+        </label>
+        <div class="profile-avatar-label">选择头像</div>
+        <div class="profile-avatar-grid">
+          <button
+            v-for="a in catalog"
+            :key="a.id"
+            type="button"
+            class="profile-avatar-cell"
+            :class="{ on: draftAvatarId === a.id }"
+            :title="a.name"
+            @click="draftAvatarId = a.id"
+          >
+            <img :src="avatarUrl(a.id)" :alt="a.name" draggable="false" />
+          </button>
+        </div>
+        <p v-if="profileError" class="auth-error">{{ profileError }}</p>
+        <div class="auth-actions">
+          <button type="button" class="auth-btn primary" :disabled="profileBusy" @click="onSaveProfile">
+            {{ profileBusy ? '…' : '保存' }}
+          </button>
+          <button type="button" class="auth-btn ghost" :disabled="profileBusy" @click="closeProfile">取消</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 登录 / 注册 -->
     <div v-if="authOpen" class="auth-mask" @click.self="closeAuth">
       <div class="auth-modal" role="dialog" aria-label="账号">
@@ -1301,14 +1390,24 @@ body { background: #c8b89a; }
   cursor: pointer;
   font: inherit;
   padding: 0;
+  overflow: hidden;
+  width: 44px; height: 44px;
+  border-radius: 6px;
+  background: var(--panel-2);
 }
 .me-btn.on {
-  background: var(--panel);
-  color: var(--wood-dark);
   border-color: #1a120c;
+  box-shadow: 0 0 0 2px rgba(255,255,255,.35);
 }
 .me-btn.pulse {
   animation: mem-pulse 1.6s ease-in-out infinite;
+}
+.me-avatar-img {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  display: block;
 }
 .me-badge {
   position: absolute;
@@ -1319,6 +1418,7 @@ body { background: #c8b89a; }
   font-size: 9px; font-weight: 800;
   display: flex; align-items: center; justify-content: center;
   border: 2px solid var(--wood);
+  z-index: 1;
 }
 .me-backdrop {
   position: fixed; inset: 0; z-index: 35;
@@ -1329,7 +1429,7 @@ body { background: #c8b89a; }
   left: calc(100% + 10px);
   bottom: 0;
   z-index: 36;
-  min-width: 168px;
+  min-width: 188px;
   padding: 6px;
   background: var(--panel);
   border: 3px solid var(--line);
@@ -1337,10 +1437,25 @@ body { background: #c8b89a; }
   box-shadow: var(--shadow);
 }
 .me-menu-head {
-  padding: 6px 10px 8px;
-  font-size: 11px; font-weight: 700; color: var(--muted);
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px 10px;
   border-bottom: 1px dashed var(--line-soft);
   margin-bottom: 4px;
+}
+.me-menu-avatar {
+  width: 36px; height: 36px; border-radius: 4px;
+  border: 2px solid var(--line-soft);
+  object-fit: cover;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+.me-menu-head-text { min-width: 0; flex: 1; }
+.me-menu-name {
+  font-size: 13px; font-weight: 800; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.me-menu-sub {
+  font-size: 11px; font-weight: 600; color: var(--muted);
 }
 .me-menu-item {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1476,6 +1591,64 @@ body { background: #c8b89a; }
 .auth-error { margin: 0 0 8px; color: #a03030; font-size: 12px; font-weight: 700; }
 .auth-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .auth-actions.col { flex-direction: column; }
+.profile-modal { width: min(400px, 100%); max-height: min(86vh, 640px); overflow-y: auto; }
+.profile-preview {
+  display: flex; align-items: center; gap: 12px;
+  margin-bottom: 12px; padding: 8px;
+  background: rgba(255,255,255,.55);
+  border: 2px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+}
+.profile-preview-img {
+  width: 56px; height: 56px; border-radius: 6px;
+  border: 2px solid var(--line);
+  object-fit: cover;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+.profile-preview-name { font-size: 15px; font-weight: 800; color: var(--ink); }
+.profile-preview-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.profile-avatar-label {
+  font-size: 12px; font-weight: 800; color: var(--wood-dark); margin-bottom: 6px;
+}
+.profile-avatar-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.profile-avatar-cell {
+  aspect-ratio: 1;
+  padding: 2px;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+  overflow: hidden;
+}
+.profile-avatar-cell img {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: 3px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+.profile-avatar-cell:hover { border-color: var(--line-soft); }
+.profile-avatar-cell.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.row.user .who.user-who {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 4px;
+}
+.row.user .who.user-who .who-name {
+  font-weight: 700; font-size: 12px; color: var(--wood-dark);
+}
 
 @keyframes mem-pulse {
   0%, 100% { box-shadow: none; }

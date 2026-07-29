@@ -40,6 +40,8 @@ class ChatRequest(BaseModel):
     memory_enabled: bool = False
     # 仅 status=active 的短句列表；pending 禁止传入
     memory_facts: list[MemoryFact] = []
+    # 用户显示名：给 AI 称呼用（头像不进模型）
+    user_display_name: str = ""
 
 
 class MemoryExistingItem(BaseModel):

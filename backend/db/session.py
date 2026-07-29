@@ -21,6 +21,8 @@ def init_db() -> None:
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                avatar_id INTEGER NOT NULL DEFAULT 1,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -65,6 +67,19 @@ def init_db() -> None:
             );
             """
         )
+        # 已有库迁移：补 display_name / avatar_id
+        cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "display_name" not in cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"
+            )
+        if "avatar_id" not in cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN avatar_id INTEGER NOT NULL DEFAULT 1"
+            )
 
 
 @contextmanager
