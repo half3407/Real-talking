@@ -41,7 +41,8 @@ def chat(req: ChatRequest):
 
     skill_appendix = skills_for_persona(req.persona_id)
     soft_ctx = build_soft_context_appendix(req)
-    memory_appendix = build_memory_system_appendix(
+    # Memory 附录 + 注入元数据（前端 M2：本轮塞了哪些条）
+    memory_appendix, memory_inject_meta = build_memory_system_appendix(
         req.memory_enabled,
         req.memory_facts,
         query=req.rag_query or "",
@@ -67,6 +68,8 @@ def chat(req: ChatRequest):
         client, req.model, messages
     )
     rag_debug["persona_id"] = req.persona_id
+    # 与 RAG tool 调试同头，避免再开 CORS 字段；前端读 memory_inject
+    rag_debug["memory_inject"] = memory_inject_meta
 
     def generate():
         try:

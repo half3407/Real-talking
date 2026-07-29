@@ -82,6 +82,8 @@ export function useMemory(deps) {
   const memoryEditText = ref('')
   const memoryProposing = ref(false)
   const lastProposeDebug = ref(null)
+  /** 本段已自动/手动 propose 过的 segment_hash，避免连点多卡重复烧 token */
+  const lastProposedSegHash = ref('')
   /** 登录后 true：全量 PUT /api/me/memory */
   const cloudSync = ref(false)
 
@@ -224,7 +226,12 @@ export function useMemory(deps) {
     persistMemoryItems()
   }
 
-  function confirmMemory(id) {
+  /**
+   * 确认单条 pending → active。
+   * @param {string} id
+   * @param {{ skipPersist?: boolean }} opts 批量时 skipPersist，最后统一写盘
+   */
+  function confirmMemory(id, opts = {}) {
     const item = memoryItems.value.find((m) => m.id === id)
     if (!item || item.status !== 'pending') return
     const text = (item.fact_text || '').trim()
@@ -242,17 +249,41 @@ export function useMemory(deps) {
     item.resolved_at = Date.now()
     item.prompt_to_user = ''
     if (memoryEditingId.value === id) cancelEditMemory()
-    persistMemoryItems()
+    if (!opts.skipPersist) persistMemoryItems()
   }
 
-  function rejectMemory(id) {
+  function rejectMemory(id, opts = {}) {
     const item = memoryItems.value.find((m) => m.id === id)
     if (!item || item.status !== 'pending') return
     item.status = 'rejected'
     item.updated_at = Date.now()
     item.resolved_at = Date.now()
     if (memoryEditingId.value === id) cancelEditMemory()
+    if (!opts.skipPersist) persistMemoryItems()
+  }
+
+  /** M1：一键确认当前全部申请 */
+  function confirmAllPending() {
+    const ids = pendingMemoryItems.value.map((m) => m.id)
+    if (!ids.length) return
+    for (const id of ids) confirmMemory(id, { skipPersist: true })
     persistMemoryItems()
+  }
+
+  /** M1：一键忽略当前全部申请 → rejected */
+  function rejectAllPending() {
+    const ids = pendingMemoryItems.value.map((m) => m.id)
+    if (!ids.length) return
+    if (!confirm(`确定忽略全部 ${ids.length} 条申请？将记入「已拒绝」防再问。`)) return
+    for (const id of ids) rejectMemory(id, { skipPersist: true })
+    persistMemoryItems()
+  }
+
+  /** 打开记忆窗并切到申请单（M1 强提示条点击） */
+  function openPendingPanel() {
+    if (!memoryEnabled.value) return
+    memoryTab.value = 'pending'
+    memFloatOpen.value = true
   }
 
   function archiveMemory(id) {
@@ -278,32 +309,54 @@ export function useMemory(deps) {
     if (memFloatOpen.value) closeRag?.()
   }
 
-  async function proposeMemoriesFromSegment() {
+  /**
+   * 对本段用户话调用 propose → 写入申请单。
+   * @param {{ silent?: boolean, force?: boolean }} options
+   *   silent: 点卡自动触发时 true——不弹 alert、可与聊天并行（不看 isBusy）
+   *   force:  true 时忽略「本段已 propose」缓存，强制再抽（手动按钮）
+   */
+  async function proposeMemoriesFromSegment(options = {}) {
+    const silent = !!options.silent
+    const force = !!options.force
+
     if (!memoryEnabled.value) {
-      alert('请先打开顶部「记忆」总开关')
-      return
+      if (!silent) alert('请先打开顶部「记忆」总开关')
+      return { ok: false, reason: 'disabled' }
     }
     const apiKey = deps.getApiKey?.() || ''
     const model = deps.getModel?.() || ''
     const baseUrl = deps.getBaseUrl?.() || 'https://api.deepseek.com/v1'
     if (!apiKey) {
-      alert('请先填写 API key（抽取会调一次模型）')
-      return
+      if (!silent) alert('请先填写 API key（抽取会调一次模型）')
+      return { ok: false, reason: 'no_key' }
     }
     if (!model) {
-      alert('请填写模型名')
-      return
+      if (!silent) alert('请填写模型名')
+      return { ok: false, reason: 'no_model' }
     }
     const userText = deps.getUserText?.() || ''
     if (!userText.trim()) {
-      alert('本段没有用户新话可抽取（先 Enter 写日记，或刚听完 AI 还没再写）')
-      return
+      if (!silent) {
+        alert('本段没有用户新话可抽取（先 Enter 写日记，或刚听完 AI 还没再写）')
+      }
+      return { ok: false, reason: 'no_text' }
     }
-    if (memoryProposing.value || deps.isBusy?.()) return
+
+    const segHash = hashSegment(userText)
+    // 同一段用户话：自动路径只抽一次（多人格连点不重复烧 token）
+    if (silent && !force && lastProposedSegHash.value === segHash) {
+      return { ok: true, reason: 'already_proposed', proposed_n: 0 }
+    }
+    // 手动点按钮时若正在聊，仍允许抽；自动时也不因 loading 挡住
+    if (memoryProposing.value) {
+      return { ok: false, reason: 'busy' }
+    }
+    if (!silent && deps.isBusy?.()) {
+      // 手动：聊天进行中可提示，仍允许并行抽取
+    }
 
     memoryProposing.value = true
     lastProposeDebug.value = null
-    const segHash = hashSegment(userText)
     memoryItems.value = memoryItems.value.filter(
       (m) => !(m.status === 'pending' && m.segment_hash === segHash)
     )
@@ -328,26 +381,39 @@ export function useMemory(deps) {
       if (!res.ok) throw new Error('后端返回 ' + res.status)
       const data = await res.json()
 
+      lastProposedSegHash.value = segHash
+      const incoming = data.proposed || []
+      const nPass = incoming.length
+      const nDrop = (data.dropped || []).length
       lastProposeDebug.value = {
-        reason: data.reason || '',
+        reason:
+          (silent ? '（点卡自动）' : '') +
+          (data.reason || '') +
+          (nPass === 0 && nDrop === 0
+            ? ' · 本段未抽出可记事实（模型返回空或置信度不足；可用手填补记）'
+            : ''),
         extract_note: data.extract_note || '',
-        proposed_n: (data.proposed || []).length,
+        proposed_n: nPass,
         dropped: data.dropped || [],
+        auto: silent,
+        empty: nPass === 0,
       }
 
-      const incoming = data.proposed || []
       if (!incoming.length) {
-        memoryTab.value = 'pending'
-        memFloatOpen.value = true
+        // 0 条：不强制弹窗（免烦），但摘要会显示「未抽出」
+        if (!silent) {
+          memoryTab.value = 'pending'
+          memFloatOpen.value = true
+        }
         persistMemoryItems()
-        return
+        return { ok: true, proposed_n: 0 }
       }
 
       const nowItems = incoming.map((p) =>
         makeMemoryItem({
           fact_text: p.fact_text,
           status: 'pending',
-          origin: 'propose',
+          origin: silent ? 'propose_auto' : 'propose',
           source_quote: p.source_quote || '',
           category: p.category || '',
           confidence: p.confidence ?? null,
@@ -359,17 +425,21 @@ export function useMemory(deps) {
       )
       memoryItems.value = [...nowItems, ...memoryItems.value]
       memoryTab.value = 'pending'
+      // 有新申请：打开记忆窗角标可见；自动也打开方便确认
       memFloatOpen.value = true
       persistMemoryItems()
+      return { ok: true, proposed_n: nowItems.length }
     } catch (e) {
       lastProposeDebug.value = {
         reason: '请求失败: ' + (e.message || e),
         extract_note: '',
         proposed_n: 0,
         dropped: [],
+        auto: silent,
       }
       persistMemoryItems()
-      alert('生成申请失败：' + (e.message || e))
+      if (!silent) alert('生成申请失败：' + (e.message || e))
+      return { ok: false, reason: String(e.message || e) }
     } finally {
       memoryProposing.value = false
     }
@@ -404,6 +474,9 @@ export function useMemory(deps) {
     saveEditMemory,
     confirmMemory,
     rejectMemory,
+    confirmAllPending,
+    rejectAllPending,
+    openPendingPanel,
     archiveMemory,
     restoreMemory,
     toggleMemFloat,

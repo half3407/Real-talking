@@ -27,6 +27,8 @@ const lastRagDebug = ref(null)
 // 本轮首次检索成功后的 hits；用户再 Enter 或新开/切换对话时清空
 const roundRagHits = ref([])
 const roundRagQuery = ref('')
+/** M2：上一次点卡后端注入的 memory 列表（pick=all|related|diversity） */
+const lastMemoryInject = ref(null)
 
 function clearRoundRagCache() {
   roundRagHits.value = []
@@ -34,15 +36,15 @@ function clearRoundRagCache() {
 }
 
 /**
- * 解析后端 RAG/Tool 调试头，并维护本轮 hits 缓存。
- * - mode=tool_call 且有 hits → 写入 roundRagHits（供下一人格软缓存）
- * - mode=no_tool 且本次是「用户新输入后的点卡」→ 清空缓存（Yuzuha 没搜，不强塞旧资料）
- * - 其它情况保留缓存
+ * 解析后端调试头（X-Rag-Debug JSON）。
+ * - RAG tool：mode/hits → roundRagHits
+ * - Memory 注入（M2）：memory_inject → lastMemoryInject（本轮 system 里塞了哪些记忆）
  */
 function parseRagDebugHeader(res, hadNewUserText) {
   const b64 = res.headers.get('X-Rag-Debug')
   if (!b64) {
     lastRagDebug.value = { reason: '响应无 X-Rag-Debug（请确认后端已重启）', skipped: true, hits: [] }
+    lastMemoryInject.value = null
     return
   }
   try {
@@ -51,6 +53,8 @@ function parseRagDebugHeader(res, hadNewUserText) {
     )
     const info = JSON.parse(json)
     lastRagDebug.value = info
+    // M2：本轮 Memory 读路径选取结果（full / related / diversity …）
+    lastMemoryInject.value = info.memory_inject || null
     if (info.mode === 'tool_call' && info.hits && info.hits.length) {
       roundRagHits.value = info.hits.map((h) => ({
         score: h.score,
@@ -64,6 +68,7 @@ function parseRagDebugHeader(res, hadNewUserText) {
     }
   } catch (e) {
     lastRagDebug.value = { reason: '解析调试头失败: ' + e.message, skipped: true, hits: [] }
+    lastMemoryInject.value = null
   }
 }
 
@@ -72,6 +77,27 @@ function scoreClass(score) {
   if (score >= 0.5) return 'score-hi'
   if (score >= 0.35) return 'score-mid'
   return 'score-lo'
+}
+
+/** M2：注入条目的 pick 中文标签 */
+function pickLabel(pick) {
+  const map = {
+    all: '全量',
+    related: '相关',
+    diversity: '抽样',
+    head: '较新',
+  }
+  return map[pick] || pick || '—'
+}
+
+/** 申请单 origin 标签 */
+function originLabel(origin) {
+  const map = {
+    propose: '模型抽取',
+    propose_auto: '点卡自动',
+    manual: '手动',
+  }
+  return map[origin] || origin
 }
 
 
@@ -117,6 +143,9 @@ const {
   saveEditMemory,
   confirmMemory,
   rejectMemory,
+  confirmAllPending,
+  rejectAllPending,
+  openPendingPanel,
   archiveMemory,
   restoreMemory,
   proposeMemoriesFromSegment: _proposeMemoriesFromSegment,
@@ -131,9 +160,22 @@ const {
   isBusy: () => loading.value,
 })
 
+/** 手动「生成本段申请」：强制再抽本段 */
 async function proposeMemoriesFromSegment() {
-  await _proposeMemoriesFromSegment()
+  await _proposeMemoriesFromSegment({ silent: false, force: true })
   ragFloatOpen.value = false
+}
+
+/**
+ * 点卡自动：本段有新用户话 + 记忆开关开 → 并行 propose（不挡聊天）。
+ * 同一段只自动一次（见 useMemory lastProposedSegHash）。
+ */
+function maybeAutoProposeOnCardClick(ragQuery) {
+  if (!memoryEnabled.value) return
+  if (!ragQuery || !String(ragQuery).trim()) return
+  if (!apiKey.value || !model.value) return
+  // 不 await：与 streamOnePersona 并行
+  _proposeMemoriesFromSegment({ silent: true, force: false }).catch(() => {})
 }
 
 // —— 账号 ——
@@ -563,6 +605,9 @@ async function requestPersona(personaId) {
 
   // rag_query 须在 push 空 assistant 之前推导
   const ragQuery = userTextSinceLastAssistant()
+  // 有新用户倾诉时：自动抽记忆申请（与聊天并行，不阻塞气泡）
+  maybeAutoProposeOnCardClick(ragQuery)
+
   const payload = buildPersonaPayload(persona, n)
   messages.value.push({ role: 'assistant', content: '', persona })
   const idx = messages.value.length - 1
@@ -728,11 +773,21 @@ onMounted(async () => {
       </form>
     </main>
 
+    <!-- M1：有待确认且窗未开时，底部强提示条 -->
+    <button
+      v-if="memoryEnabled && pendingMemoryCount > 0 && !memFloatOpen"
+      type="button"
+      class="mem-pending-toast"
+      @click="openPendingPanel"
+    >
+      有 <b>{{ pendingMemoryCount }}</b> 条记忆待确认 — 点此处理
+    </button>
+
     <!-- ========== 右下角悬浮：不占主栏布局 ========== -->
     <div class="float-dock" aria-label="工具小窗">
       <!-- 记忆 FAB：有待确认时显示角标 -->
       <button type="button" class="float-fab"
-              :class="{ on: memFloatOpen, dim: !memoryEnabled }"
+              :class="{ on: memFloatOpen, dim: !memoryEnabled, pulse: memoryEnabled && pendingMemoryCount > 0 }"
               :title="memoryEnabled ? '打开记忆 / 申请单' : '先在设置打开「记忆」开关，或点此查看说明'"
               @click="toggleMemFloat">
         记忆
@@ -741,8 +796,8 @@ onMounted(async () => {
         </span>
       </button>
       <button type="button" class="float-fab" :class="{ on: ragFloatOpen }"
-              title="RAG / Tool 调试" @click="toggleRagFloat">
-        RAG
+              title="RAG / Tool / Memory 注入调试" @click="toggleRagFloat">
+        调试
       </button>
     </div>
 
@@ -766,25 +821,65 @@ onMounted(async () => {
         </p>
         <template v-else>
           <p class="mem-tip">
-            <b>我的记忆</b>点卡时注入；
-            <b>申请单</b>确认后才入库（pending 不注入）。
-            忽略 → rejected，后端 M4 防重复问。
+            <b>点卡</b>：有新用户话时自动抽申请（并行、本段一次）；
+            也可手填或「再抽本段」。
+            <b>确认后</b>才进「我的记忆」并在下次点卡注入。
           </p>
 
-          <!-- P3：对本段用户话模型抽取 → 申请单 -->
+          <!-- M1：待确认强提示 + 批量操作 -->
+          <div v-if="pendingMemoryCount > 0" class="mem-pending-banner">
+            <div class="mem-pending-banner-text">
+              待确认 <b>{{ pendingMemoryCount }}</b> 条
+              <span v-if="lastProposeDebug && lastProposeDebug.auto"> · 来自点卡自动抽取</span>
+            </div>
+            <div class="mem-add-row">
+              <button type="button" class="mem-btn primary" @click="confirmAllPending">全部确认</button>
+              <button type="button" class="mem-btn" @click="rejectAllPending">全部忽略</button>
+              <button type="button" class="mem-btn ghost" @click="memoryTab = 'pending'">只看申请单</button>
+            </div>
+          </div>
+
+          <!-- M2：本轮点卡注入了哪些 active 记忆 -->
+          <div v-if="lastMemoryInject" class="mem-inject-block">
+            <div class="mem-section-label">本轮注入（点卡后更新）</div>
+            <p class="mem-tip">
+              mode=<b>{{ lastMemoryInject.mode }}</b>
+              · 池 {{ lastMemoryInject.pool_size }} 条
+              · 注入 {{ (lastMemoryInject.selected || []).length }} 条
+              <template v-if="lastMemoryInject.related != null"> · 相关 {{ lastMemoryInject.related }}</template>
+              <template v-if="lastMemoryInject.diversity != null"> · 抽样 {{ lastMemoryInject.diversity }}</template>
+            </p>
+            <ul v-if="lastMemoryInject.selected && lastMemoryInject.selected.length" class="mem-list">
+              <li v-for="(s, i) in lastMemoryInject.selected" :key="i" class="mem-item">
+                <span class="mem-pick-tag" :class="'pick-' + (s.pick || 'all')">{{ pickLabel(s.pick) }}</span>
+                <span class="mem-text">{{ s.text }}</span>
+                <span v-if="s.score != null" class="mem-score">{{ s.score }}</span>
+              </li>
+            </ul>
+            <p v-else class="mem-empty">本轮未注入记忆（开关关 / 无 active / 选取为空）</p>
+          </div>
+
+          <!-- 自动抽取摘要 + 手动再抽 -->
           <div class="mem-propose-block">
+            <div class="mem-section-label">本段抽取</div>
             <button type="button" class="mem-btn primary mem-btn-block"
-                    :disabled="memoryProposing || loading || !pendingRagQuery"
+                    :disabled="memoryProposing || !pendingRagQuery"
                     :title="pendingRagQuery
-                      ? '用上次 AI 之后的用户话调用模型抽取（耗 1 次 API）'
+                      ? '强制再抽本段（点卡已自动抽过时可手点）'
                       : '本段无用户新话，先 Enter 写日记'"
                     @click="proposeMemoriesFromSegment">
-              {{ memoryProposing ? '抽取中…' : '生成本段申请' }}
+              {{ memoryProposing ? '抽取中…' : '再抽本段申请' }}
             </button>
             <pre v-if="pendingRagQuery" class="mem-segment-pre" title="将作为 user_text 送给 propose">{{ pendingRagQuery }}</pre>
-            <p v-else class="mem-empty">本段用户话为空时无法抽取（与 rag_query 同源）。</p>
+            <p v-else class="mem-empty">本段用户话为空时不自动抽（与 rag_query 同源）。</p>
+            <!-- M1：本段摘要（通过/丢弃） -->
             <div v-if="lastProposeDebug" class="mem-propose-debug">
-              <p class="mem-tip">{{ lastProposeDebug.reason }}
+              <p class="mem-tip">
+                <b>摘要：</b>通过 {{ lastProposeDebug.proposed_n ?? 0 }} 条
+                <template v-if="lastProposeDebug.dropped && lastProposeDebug.dropped.length">
+                  · M4 丢弃 {{ lastProposeDebug.dropped.length }} 条
+                </template>
+                <br />{{ lastProposeDebug.reason }}
                 <template v-if="lastProposeDebug.extract_note"> · {{ lastProposeDebug.extract_note }}</template>
               </p>
               <ul v-if="lastProposeDebug.dropped && lastProposeDebug.dropped.length" class="mem-dropped">
@@ -851,9 +946,16 @@ onMounted(async () => {
 
           <!-- Tab：pending 申请单 -->
           <template v-else-if="memoryTab === 'pending'">
+            <div v-if="pendingMemoryCount > 0" class="mem-add-row" style="margin-bottom:8px">
+              <button type="button" class="mem-btn primary" @click="confirmAllPending">全部确认</button>
+              <button type="button" class="mem-btn" @click="rejectAllPending">全部忽略</button>
+            </div>
             <ul v-if="pendingMemoryItems.length" class="mem-list">
               <li v-for="item in pendingMemoryItems" :key="item.id" class="mem-item mem-item-pending">
                 <div class="mem-pending-main">
+                  <p class="mem-origin-tag" v-if="item.origin">
+                    来源：{{ originLabel(item.origin) }}
+                  </p>
                   <p class="mem-prompt">{{ item.prompt_to_user || '要记入这条吗？' }}</p>
                   <template v-if="memoryEditingId === item.id">
                     <input v-model="memoryEditText" class="mem-input" maxlength="120"
@@ -950,14 +1052,25 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- RAG 调试悬浮窗 -->
-    <div v-if="ragFloatOpen" class="float-win rag-float" role="dialog" aria-label="RAG 调试">
+    <!-- 调试悬浮窗：RAG tool + Memory 注入 -->
+    <div v-if="ragFloatOpen" class="float-win rag-float" role="dialog" aria-label="调试">
       <header class="float-win-head">
-        <strong>RAG 调试</strong>
-        <span class="float-win-sub">Tool / 检索 · 学习用</span>
+        <strong>调试</strong>
+        <span class="float-win-sub">RAG Tool · Memory 注入</span>
         <button type="button" class="float-win-close" @click="ragFloatOpen = false" title="关闭">×</button>
       </header>
       <div class="float-win-body rag-debug-body">
+        <!-- M2 也在调试窗放一份，方便对照 -->
+        <div class="rag-debug-block" v-if="lastMemoryInject">
+          <div class="rag-debug-label">Memory 本轮注入 · mode={{ lastMemoryInject.mode }}</div>
+          <ul v-if="lastMemoryInject.selected && lastMemoryInject.selected.length" class="mem-list">
+            <li v-for="(s, i) in lastMemoryInject.selected" :key="'mi'+i" class="mem-item">
+              <span class="mem-pick-tag" :class="'pick-' + (s.pick || 'all')">{{ pickLabel(s.pick) }}</span>
+              <span class="mem-text">{{ s.text }}</span>
+            </li>
+          </ul>
+          <p v-else class="rag-debug-empty">未注入</p>
+        </div>
         <div class="rag-debug-block">
           <div class="rag-debug-label">① 待检索 rag_query（上次 AI 之后的用户话）</div>
           <pre class="rag-debug-pre">{{ pendingRagQuery || '（空 → 无新用户话时模型多靠剧本/缓存）' }}</pre>
@@ -1224,6 +1337,56 @@ body { background: #c8b89a; }
   color: #f4fff0;
 }
 .float-fab.dim { opacity: 0.72; }
+.float-fab.pulse {
+  animation: mem-pulse 1.6s ease-in-out infinite;
+}
+@keyframes mem-pulse {
+  0%, 100% { box-shadow: var(--shadow); }
+  50% { box-shadow: 0 0 0 4px rgba(196, 68, 68, 0.35); }
+}
+.mem-pending-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 120px;
+  z-index: 39;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border: 3px solid #8a3030;
+  border-radius: var(--radius);
+  background: #fff0f0;
+  color: #5a2020;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.mem-pending-toast:hover { filter: brightness(0.98); }
+.mem-pending-banner {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 2px solid #c07070;
+  border-radius: var(--radius-sm);
+  background: #fff5f5;
+}
+.mem-pending-banner-text {
+  font-weight: 800; font-size: 12.5px; margin-bottom: 6px; color: #6a2828;
+}
+.mem-inject-block {
+  margin-bottom: 10px; padding: 8px;
+  border: 2px dashed var(--line-soft); border-radius: var(--radius-sm);
+  background: rgba(255,255,255,.55);
+}
+.mem-pick-tag {
+  flex: 0 0 auto; font-size: 10px; font-weight: 800;
+  padding: 1px 5px; border-radius: 3px; background: #e0e8d8; color: #3a5030;
+}
+.mem-pick-tag.pick-related { background: #d4e8f8; color: #204060; }
+.mem-pick-tag.pick-diversity { background: #f5e0c8; color: #6a4020; }
+.mem-pick-tag.pick-all { background: #d8ecd8; color: #2a502a; }
+.mem-score { flex: 0 0 auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mem-origin-tag { margin: 0; font-size: 10px; font-weight: 700; color: var(--muted); }
 .float-fab-badge {
   position: absolute;
   top: -6px; right: -6px;

@@ -2,8 +2,9 @@
 """
 Memory 展示与 system 注入格式化。
 
-- build_prompt_to_user：申请单文案模板（M3）
-- build_memory_system_appendix：读路径；内部会做向量混合选取（见 retrieve.py）
+- build_prompt_to_user：申请单文案模板
+- build_memory_system_appendix：读路径选取 + 拼 system 附录
+  返回 (附录字符串, 注入元数据) —— 元数据进 X-Rag-Debug.memory_inject，供前端 M2 面板
 """
 
 from __future__ import annotations
@@ -28,23 +29,52 @@ def build_memory_system_appendix(
     memory_enabled: bool,
     memory_facts: list | None,
     query: str = "",
-) -> str:
+) -> tuple[str, dict]:
     """
     生成 system 中的【关于用户的已知事实】段落。
 
-    query：本段用户话（如 rag_query），供条数多时向量选相关条；
-           空则头部 + 多样性抽样。
-
-    memory_facts：前端 active 列表（可多于最终注入数，后端会筛）。
+    返回：
+      appendix: 拼进 system 的文本；无注入时为 ""
+      meta: {
+        enabled, mode, pool_size, selected: [{id, text, pick, score}],
+      }
+      供响应头调试，让前端看见「本轮到底塞了哪些记忆、为何选中」。
     """
+    empty_meta = {
+        "enabled": bool(memory_enabled),
+        "mode": "none",
+        "pool_size": 0,
+        "selected": [],
+    }
+
     if not memory_enabled:
-        return ""
+        return "", {**empty_meta, "mode": "disabled"}
 
     selected, debug = select_memory_facts_for_prompt(memory_facts, query=query)
-    if not selected:
-        return ""
+    meta = {
+        "enabled": True,
+        "mode": debug.get("mode") or "empty",
+        "pool_size": debug.get("pool_size", 0),
+        "query_used": debug.get("query_used", False),
+        "related": debug.get("related"),
+        "diversity": debug.get("diversity"),
+        "embed_error": debug.get("embed_error"),
+        # 前端列表展示用
+        "selected": [
+            {
+                "id": s.get("id"),
+                "text": s.get("text") or "",
+                "pick": s.get("pick") or "",
+                "score": s.get("score"),
+            }
+            for s in selected
+        ],
+    }
 
-    mode = debug.get("mode", "")
+    if not selected:
+        return "", meta
+
+    mode = meta["mode"]
     lines: list[str] = [
         "\n\n【关于用户的已知事实】",
         "（用户已确认的跨会话记忆；不是知识库检索，也不是本场全部档案。）",
@@ -71,4 +101,4 @@ def build_memory_system_appendix(
             tag = f" · 相关 {item['score']}"
         lines.append(f"{i}. {item['text']}{tag}")
 
-    return "\n".join(lines)
+    return "\n".join(lines), meta
