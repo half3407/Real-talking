@@ -96,6 +96,10 @@ export function useMemory(deps) {
   const archivedMemoryItems = computed(() =>
     memoryItems.value.filter((m) => m.status === 'archived')
   )
+  /** 已忽略：参与 M4 防再问；可撤销 */
+  const rejectedMemoryItems = computed(() =>
+    memoryItems.value.filter((m) => m.status === 'rejected')
+  )
   const memoryItemsForDedupe = computed(() =>
     memoryItems.value.filter(
       (m) =>
@@ -105,6 +109,7 @@ export function useMemory(deps) {
     )
   )
   const pendingMemoryCount = computed(() => pendingMemoryItems.value.length)
+  const rejectedMemoryCount = computed(() => rejectedMemoryItems.value.length)
 
   function setCloudSync(on) {
     cloudSync.value = !!on
@@ -252,14 +257,46 @@ export function useMemory(deps) {
     if (!opts.skipPersist) persistMemoryItems()
   }
 
+  /**
+   * 忽略 → rejected（参与 M4，相似申请会被挡）。
+   * 单条默认二次确认，避免误点；批量已在 rejectAllPending 确认。
+   */
   function rejectMemory(id, opts = {}) {
     const item = memoryItems.value.find((m) => m.id === id)
     if (!item || item.status !== 'pending') return
+    if (!opts.skipConfirm) {
+      const label = (item.fact_text || '').slice(0, 28)
+      if (
+        !confirm(
+          `忽略「${label}${item.fact_text && item.fact_text.length > 28 ? '…' : ''}」？\n` +
+            `之后相似内容将不再自动申请。可在「已忽略」里撤销。`
+        )
+      ) {
+        return
+      }
+    }
     item.status = 'rejected'
     item.updated_at = Date.now()
     item.resolved_at = Date.now()
     if (memoryEditingId.value === id) cancelEditMemory()
     if (!opts.skipPersist) persistMemoryItems()
+  }
+
+  /**
+   * 撤销忽略：回到申请单 pending，不再被 M4 用「已拒绝」拦截同类。
+   * 不直接变 active，仍需你确认记入。
+   */
+  function unrejectMemory(id) {
+    const item = memoryItems.value.find((m) => m.id === id)
+    if (!item || item.status !== 'rejected') return
+    item.status = 'pending'
+    item.updated_at = Date.now()
+    item.resolved_at = null
+    item.prompt_to_user =
+      item.prompt_to_user ||
+      buildPromptToUser(item.source_quote || '', item.fact_text || '')
+    memoryTab.value = 'pending'
+    persistMemoryItems()
   }
 
   /** M1：一键确认当前全部申请 */
@@ -274,12 +311,19 @@ export function useMemory(deps) {
   function rejectAllPending() {
     const ids = pendingMemoryItems.value.map((m) => m.id)
     if (!ids.length) return
-    if (!confirm(`确定忽略全部 ${ids.length} 条申请？将记入「已拒绝」防再问。`)) return
-    for (const id of ids) rejectMemory(id, { skipPersist: true })
+    if (
+      !confirm(
+        `确定忽略全部 ${ids.length} 条申请？\n` +
+          `将记入「已忽略」，相似内容暂不再自动申请。可在「已忽略」里撤销。`
+      )
+    ) {
+      return
+    }
+    for (const id of ids) rejectMemory(id, { skipPersist: true, skipConfirm: true })
     persistMemoryItems()
   }
 
-  /** 打开记忆窗并切到申请单（M1 强提示条点击） */
+  /** 打开记忆窗并切到申请单（M1 强提示条 / 菜单） */
   function openPendingPanel() {
     if (!memoryEnabled.value) return
     memoryTab.value = 'pending'
@@ -301,6 +345,22 @@ export function useMemory(deps) {
     item.status = 'active'
     item.updated_at = Date.now()
     item.resolved_at = Date.now()
+    persistMemoryItems()
+  }
+
+  /**
+   * 从列表彻底删除（仅建议对 archived 使用）。
+   * 删除后无法恢复，也不再参与任何比对。
+   */
+  function deleteMemoryForever(id) {
+    const item = memoryItems.value.find((m) => m.id === id)
+    if (!item) return
+    const label = (item.fact_text || '').slice(0, 24)
+    if (!confirm(`彻底删除这条记忆？\n「${label}${item.fact_text && item.fact_text.length > 24 ? '…' : ''}」\n此操作不可恢复。`)) {
+      return
+    }
+    memoryItems.value = memoryItems.value.filter((m) => m.id !== id)
+    if (memoryEditingId.value === id) cancelEditMemory()
     persistMemoryItems()
   }
 
@@ -461,7 +521,9 @@ export function useMemory(deps) {
     activeMemoryItems,
     pendingMemoryItems,
     archivedMemoryItems,
+    rejectedMemoryItems,
     pendingMemoryCount,
+    rejectedMemoryCount,
     cloudSync,
     setCloudSync,
     loadMemoryItems,
@@ -474,11 +536,13 @@ export function useMemory(deps) {
     saveEditMemory,
     confirmMemory,
     rejectMemory,
+    unrejectMemory,
     confirmAllPending,
     rejectAllPending,
     openPendingPanel,
     archiveMemory,
     restoreMemory,
+    deleteMemoryForever,
     toggleMemFloat,
     proposeMemoriesFromSegment,
     persistMemoryItems,

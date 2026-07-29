@@ -29,6 +29,40 @@ const roundRagHits = ref([])
 const roundRagQuery = ref('')
 /** M2：上一次点卡后端注入的 memory 列表（pick=all|related|diversity） */
 const lastMemoryInject = ref(null)
+/** 左侧「我」菜单展开 */
+const meMenuOpen = ref(false)
+
+function toggleMeMenu() {
+  meMenuOpen.value = !meMenuOpen.value
+}
+
+function closeMeMenu() {
+  meMenuOpen.value = false
+}
+
+/** 从「我」菜单打开记忆窗 */
+function openMemoryFromMe() {
+  closeMeMenu()
+  ragFloatOpen.value = false
+  memFloatOpen.value = true
+}
+
+/** 从「我」菜单打开调试窗 */
+function openDebugFromMe() {
+  closeMeMenu()
+  memFloatOpen.value = false
+  ragFloatOpen.value = true
+}
+
+function openAuthFromMe(mode) {
+  closeMeMenu()
+  openAuth(mode)
+}
+
+function logoutFromMe() {
+  closeMeMenu()
+  onLogout()
+}
 
 function clearRoundRagCache() {
   roundRagHits.value = []
@@ -132,7 +166,9 @@ const {
   activeMemoryItems,
   pendingMemoryItems,
   archivedMemoryItems,
+  rejectedMemoryItems,
   pendingMemoryCount,
+  rejectedMemoryCount,
   loadMemoryItems,
   saveMemoryEnabled,
   memoryFactsForChat,
@@ -143,11 +179,13 @@ const {
   saveEditMemory,
   confirmMemory,
   rejectMemory,
+  unrejectMemory,
   confirmAllPending,
   rejectAllPending,
   openPendingPanel,
   archiveMemory,
   restoreMemory,
+  deleteMemoryForever,
   proposeMemoriesFromSegment: _proposeMemoriesFromSegment,
   setCloudSync: setMemCloudSync,
   hydrateFromCloud: memHydrateCloud,
@@ -245,12 +283,24 @@ async function onImportLocal(mode) {
 
 function toggleMemFloat() {
   memFloatOpen.value = !memFloatOpen.value
-  if (memFloatOpen.value) ragFloatOpen.value = false
+  if (memFloatOpen.value) {
+    ragFloatOpen.value = false
+    meMenuOpen.value = false
+  }
 }
 
 function toggleRagFloat() {
   ragFloatOpen.value = !ragFloatOpen.value
-  if (ragFloatOpen.value) memFloatOpen.value = false
+  if (ragFloatOpen.value) {
+    memFloatOpen.value = false
+    meMenuOpen.value = false
+  }
+}
+
+/** 点空白收起记忆/调试浮窗 */
+function closeFloatPanels() {
+  memFloatOpen.value = false
+  ragFloatOpen.value = false
 }
 
 // 人格:页面加载时从后端拉列表。点击卡片 = 请这位发言(不再多选排队)
@@ -660,8 +710,43 @@ onMounted(async () => {
       <button class="rail-btn" type="button" disabled title="情景描述 · 即将上线">🎭</button>
       <button class="rail-btn" type="button" disabled title="长线深聊 · 即将上线">🌱</button>
       <span class="rail-spacer"></span>
-      <div class="rail-avatar" aria-hidden="true">你</div>
+      <!-- 「我」：记忆 / 调试 / 登录登出入口 -->
+      <div class="me-wrap">
+        <button
+          type="button"
+          class="rail-avatar me-btn"
+          :class="{ on: meMenuOpen, pulse: memoryEnabled && pendingMemoryCount > 0 }"
+          :title="isLoggedIn ? ('我 · ' + user.username) : '我 · 菜单'"
+          @click.stop="toggleMeMenu"
+        >
+          我
+          <span v-if="memoryEnabled && pendingMemoryCount" class="me-badge">
+            {{ pendingMemoryCount > 9 ? '9+' : pendingMemoryCount }}
+          </span>
+        </button>
+        <div v-if="meMenuOpen" class="me-menu" @click.stop>
+          <div class="me-menu-head">
+            <template v-if="isLoggedIn">已登录 · {{ user.username }}</template>
+            <template v-else>游客模式</template>
+          </div>
+          <button type="button" class="me-menu-item" @click="openMemoryFromMe">
+            记忆
+            <span v-if="pendingMemoryCount" class="me-menu-tag">{{ pendingMemoryCount }} 待确认</span>
+          </button>
+          <button type="button" class="me-menu-item" @click="openDebugFromMe">调试</button>
+          <div class="me-menu-sep"></div>
+          <template v-if="isLoggedIn">
+            <button type="button" class="me-menu-item danger" @click="logoutFromMe">登出</button>
+          </template>
+          <template v-else>
+            <button type="button" class="me-menu-item" @click="openAuthFromMe('login')">登录</button>
+            <button type="button" class="me-menu-item primary" @click="openAuthFromMe('register')">注册</button>
+          </template>
+        </div>
+      </div>
     </nav>
+    <!-- 点空白处收起「我」菜单 -->
+    <div v-if="meMenuOpen" class="me-backdrop" @click="closeMeMenu"></div>
 
     <!-- 中间:最近对话 -->
     <aside class="sidebar">
@@ -696,24 +781,10 @@ onMounted(async () => {
           </select>
           <input v-if="modelSelect === '__custom__'" v-model="customModel" class="custom-model"
                  placeholder="模型名,如 deepseek-v4-flash" />
-          <!-- Memory 总开关：关则不写不注入；本机已存条目保留 -->
-          <label class="mem-switch" title="跨会话记忆总开关">
-            <input type="checkbox" v-model="memoryEnabled" @change="saveMemoryEnabled" />
-            <span>记忆</span>
-          </label>
-          <!-- 账号：游客可聊；登录后对话+记忆上云 -->
-          <template v-if="isLoggedIn">
-            <span class="auth-user" :title="'已登录 ' + user.username">{{ user.username }}</span>
-            <button type="button" class="auth-btn ghost" @click="onLogout">登出</button>
-          </template>
-          <template v-else>
-            <button type="button" class="auth-btn" @click="openAuth('login')">登录</button>
-            <button type="button" class="auth-btn primary" @click="openAuth('register')">注册</button>
-          </template>
         </div>
       </header>
 
-      <p class="hint">先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场(不耗 token) · 右下角可开记忆/RAG 小窗</p>
+      <p class="hint">先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录</p>
 
       <div class="personas">
         <button v-for="p in personas" :key="p.id" type="button"
@@ -773,7 +844,7 @@ onMounted(async () => {
       </form>
     </main>
 
-    <!-- M1：有待确认且窗未开时，底部强提示条 -->
+    <!-- M1：有待确认且窗未开时，强提示（贴近左侧「我」） -->
     <button
       v-if="memoryEnabled && pendingMemoryCount > 0 && !memFloatOpen"
       type="button"
@@ -783,26 +854,21 @@ onMounted(async () => {
       有 <b>{{ pendingMemoryCount }}</b> 条记忆待确认 — 点此处理
     </button>
 
-    <!-- ========== 右下角悬浮：不占主栏布局 ========== -->
-    <div class="float-dock" aria-label="工具小窗">
-      <!-- 记忆 FAB：有待确认时显示角标 -->
-      <button type="button" class="float-fab"
-              :class="{ on: memFloatOpen, dim: !memoryEnabled, pulse: memoryEnabled && pendingMemoryCount > 0 }"
-              :title="memoryEnabled ? '打开记忆 / 申请单' : '先在设置打开「记忆」开关，或点此查看说明'"
-              @click="toggleMemFloat">
-        记忆
-        <span v-if="memoryEnabled && pendingMemoryCount" class="float-fab-badge">
-          {{ pendingMemoryCount > 9 ? '9+' : pendingMemoryCount }}
-        </span>
-      </button>
-      <button type="button" class="float-fab" :class="{ on: ragFloatOpen }"
-              title="RAG / Tool / Memory 注入调试" @click="toggleRagFloat">
-        调试
-      </button>
-    </div>
+    <!-- 点空白收起记忆/调试浮窗 -->
+    <div
+      v-if="memFloatOpen || ragFloatOpen"
+      class="float-backdrop"
+      @click="closeFloatPanels"
+    ></div>
 
-    <!-- Memory 悬浮窗 -->
-    <div v-if="memFloatOpen" class="float-win mem-float" role="dialog" aria-label="记忆">
+    <!-- Memory 悬浮窗（从「我」打开；开关在面板内） -->
+    <div
+      v-if="memFloatOpen"
+      class="float-win mem-float"
+      role="dialog"
+      aria-label="记忆"
+      @click.stop
+    >
       <header class="float-win-head">
         <strong>记忆</strong>
         <span class="float-win-sub">
@@ -810,14 +876,19 @@ onMounted(async () => {
             {{ activeMemoryItems.length }} 在用
             <template v-if="pendingMemoryCount"> · {{ pendingMemoryCount }} 待确认</template>
           </template>
-          <template v-else>总开关已关</template>
+          <template v-else>已关闭</template>
         </span>
         <button type="button" class="float-win-close" @click="memFloatOpen = false" title="关闭">×</button>
       </header>
 
       <div class="float-win-body">
+        <!-- 总开关放在记忆面板内 -->
+        <label class="mem-switch-row" title="关闭后不写入、不注入；本机/云端已有数据保留">
+          <input type="checkbox" v-model="memoryEnabled" @change="saveMemoryEnabled" />
+          <span>启用跨会话记忆</span>
+        </label>
         <p v-if="!memoryEnabled" class="mem-tip">
-          请先在顶部勾选「记忆」总开关。关闭时不会注入人格、也不会写入；本机已有数据会保留。
+          开关关闭时：不自动抽申请、不向人格注入记忆。已保存的条目仍保留，可再打开。
         </p>
         <template v-else>
           <p class="mem-tip">
@@ -920,6 +991,11 @@ onMounted(async () => {
             </button>
             <button type="button" :class="['mem-tab', { on: memoryTab === 'archived' }]"
                     @click="memoryTab = 'archived'">已归档</button>
+            <button type="button" :class="['mem-tab', { on: memoryTab === 'rejected' }]"
+                    @click="memoryTab = 'rejected'">
+              已忽略
+              <span v-if="rejectedMemoryCount" class="mem-badge soft">{{ rejectedMemoryCount }}</span>
+            </button>
           </div>
 
           <!-- Tab：active -->
@@ -978,7 +1054,7 @@ onMounted(async () => {
                       </button>
                       <button type="button" class="mem-btn ghost" @click="startEditMemory(item)">改文案</button>
                       <button type="button" class="mem-btn ghost" @click="rejectMemory(item.id)"
-                              title="忽略后进入 rejected，M4 防重复问">
+                              title="忽略后相似申请会被拦截；可在「已忽略」撤销">
                         忽略
                       </button>
                     </div>
@@ -990,14 +1066,35 @@ onMounted(async () => {
           </template>
 
           <!-- Tab：archived -->
-          <template v-else>
+          <template v-else-if="memoryTab === 'archived'">
+            <p class="mem-tip">已归档不注入、不拦申请；可恢复为在用，或彻底删除。</p>
             <ul v-if="archivedMemoryItems.length" class="mem-list archived">
               <li v-for="item in archivedMemoryItems" :key="item.id" class="mem-item">
                 <span class="mem-text muted">{{ item.fact_text }}</span>
                 <button type="button" class="mem-btn ghost" @click="restoreMemory(item.id)">恢复</button>
+                <button type="button" class="mem-btn ghost danger" title="从列表彻底删除，不可恢复"
+                        @click="deleteMemoryForever(item.id)">删除</button>
               </li>
             </ul>
             <p v-else class="mem-empty">没有已归档条目。</p>
+          </template>
+
+          <!-- Tab：rejected 已忽略（M4 会拦相似申请；可撤销） -->
+          <template v-else-if="memoryTab === 'rejected'">
+            <p class="mem-tip">
+              忽略过的条目会参与去重，<b>相似内容不再自动进申请单</b>。
+              误点可「撤销」回到申请单，或「删除」后不再拦截。
+            </p>
+            <ul v-if="rejectedMemoryItems.length" class="mem-list">
+              <li v-for="item in rejectedMemoryItems" :key="item.id" class="mem-item">
+                <span class="mem-text muted">{{ item.fact_text }}</span>
+                <button type="button" class="mem-btn" title="回到申请单，可再确认记入"
+                        @click="unrejectMemory(item.id)">撤销</button>
+                <button type="button" class="mem-btn ghost danger" title="删除后不再拦截相似申请"
+                        @click="deleteMemoryForever(item.id)">删除</button>
+              </li>
+            </ul>
+            <p v-else class="mem-empty">没有已忽略条目。</p>
           </template>
         </template>
       </div>
@@ -1053,7 +1150,13 @@ onMounted(async () => {
     </div>
 
     <!-- 调试悬浮窗：RAG tool + Memory 注入 -->
-    <div v-if="ragFloatOpen" class="float-win rag-float" role="dialog" aria-label="调试">
+    <div
+      v-if="ragFloatOpen"
+      class="float-win rag-float"
+      role="dialog"
+      aria-label="调试"
+      @click.stop
+    >
       <header class="float-win-head">
         <strong>调试</strong>
         <span class="float-win-sub">RAG Tool · Memory 注入</span>
@@ -1191,12 +1294,82 @@ body { background: #c8b89a; }
   background: var(--panel-2); color: var(--muted);
   display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
 }
+.me-wrap { position: relative; width: 100%; display: flex; justify-content: center; }
+.me-btn {
+  position: relative;
+  border: 2px solid #2a2018;
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+.me-btn.on {
+  background: var(--panel);
+  color: var(--wood-dark);
+  border-color: #1a120c;
+}
+.me-btn.pulse {
+  animation: mem-pulse 1.6s ease-in-out infinite;
+}
+.me-badge {
+  position: absolute;
+  top: -6px; right: -6px;
+  min-width: 16px; height: 16px; padding: 0 3px;
+  border-radius: 8px;
+  background: #c44; color: #fff;
+  font-size: 9px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center;
+  border: 2px solid var(--wood);
+}
+.me-backdrop {
+  position: fixed; inset: 0; z-index: 35;
+  background: transparent;
+}
+.me-menu {
+  position: absolute;
+  left: calc(100% + 10px);
+  bottom: 0;
+  z-index: 36;
+  min-width: 168px;
+  padding: 6px;
+  background: var(--panel);
+  border: 3px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.me-menu-head {
+  padding: 6px 10px 8px;
+  font-size: 11px; font-weight: 700; color: var(--muted);
+  border-bottom: 1px dashed var(--line-soft);
+  margin-bottom: 4px;
+}
+.me-menu-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit; font-size: 13px; font-weight: 700;
+  color: var(--ink); cursor: pointer; text-align: left;
+}
+.me-menu-item:hover { background: var(--panel-2); border-color: var(--line-soft); }
+.me-menu-item.primary { color: var(--accent); }
+.me-menu-item.danger { color: #a04040; }
+.me-menu-tag {
+  font-size: 10px; font-weight: 800;
+  padding: 1px 6px; border-radius: 8px;
+  background: #f0c8c8; color: #6a2020;
+}
+.me-menu-sep {
+  height: 1px; margin: 4px 6px;
+  background: var(--line-soft);
+}
 
 /* ---- 侧栏对话列表 ---- */
 .sidebar {
-  flex: 0 0 200px; background: var(--panel); border: 3px solid var(--line);
+  flex: 0 0 148px; background: var(--panel); border: 3px solid var(--line);
   border-radius: var(--radius); box-shadow: var(--shadow);
-  padding: 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0;
+  padding: 10px 8px; display: flex; flex-direction: column; gap: 8px; min-height: 0;
 }
 .new-btn {
   display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
@@ -1207,9 +1380,9 @@ body { background: #c8b89a; }
 .new-btn .plus { font-size: 15px; }
 .conv-list { display: flex; flex-direction: column; gap: 3px; overflow-y: auto; min-height: 0; }
 .conv-item {
-  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+  display: flex; align-items: center; gap: 4px; padding: 7px 8px;
   border: 2px solid transparent; border-radius: var(--radius-sm);
-  cursor: pointer; font-size: 13px; color: var(--muted);
+  cursor: pointer; font-size: 12px; color: var(--muted);
 }
 .conv-item:hover { background: var(--panel-2); }
 .conv-item.active { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 600; }
@@ -1247,22 +1420,21 @@ body { background: #c8b89a; }
 .settings input:focus, .settings select:focus { border-color: var(--accent); background: #fff; }
 .settings .model { flex: 0 0 auto; cursor: pointer; }
 .settings .custom-model { flex: 0 0 140px; }
-.mem-switch {
-  flex: 0 0 auto;
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 6px 10px; border: 2px solid var(--line-soft); border-radius: var(--radius-sm);
-  background: #fffdf5; font-size: 13px; font-weight: 700; color: var(--wood-dark);
-  cursor: pointer; white-space: nowrap; user-select: none;
+/* 记忆面板内总开关 */
+.mem-switch-row {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 2px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(255,255,255,.7);
+  font-size: 13px; font-weight: 800; color: var(--wood-dark);
+  cursor: pointer; user-select: none;
 }
-.mem-switch:has(input:checked) {
+.mem-switch-row:has(input:checked) {
   border-color: var(--accent); background: var(--accent-soft);
 }
-.mem-switch input { margin: 0; cursor: pointer; }
-.auth-user {
-  flex: 0 0 auto; font-size: 12px; font-weight: 700; color: var(--wood-dark);
-  max-width: 7em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 6px 4px;
-}
+.mem-switch-row input { margin: 0; width: 16px; height: 16px; cursor: pointer; }
 .auth-btn {
   flex: 0 0 auto; padding: 6px 10px; border: 2px solid var(--line-soft);
   border-radius: var(--radius-sm); background: #fffdf5; font: inherit;
@@ -1305,51 +1477,17 @@ body { background: #c8b89a; }
 .auth-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .auth-actions.col { flex-direction: column; }
 
-/* ---- 右下角悬浮 dock + 小窗（Memory / RAG 共用壳） ---- */
-.float-dock {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-end;
-}
-.float-fab {
-  position: relative;
-  min-width: 52px;
-  padding: 10px 14px;
-  border: 3px solid var(--wood-dark);
-  border-radius: 999px;
-  background: var(--wood);
-  color: #f4e8c8;
-  font: inherit;
-  font-weight: 800;
-  font-size: 13px;
-  cursor: pointer;
-  box-shadow: var(--shadow);
-}
-.float-fab:hover { filter: brightness(1.08); }
-.float-fab.on {
-  background: var(--accent);
-  border-color: #2a4a30;
-  color: #f4fff0;
-}
-.float-fab.dim { opacity: 0.72; }
-.float-fab.pulse {
-  animation: mem-pulse 1.6s ease-in-out infinite;
-}
 @keyframes mem-pulse {
-  0%, 100% { box-shadow: var(--shadow); }
-  50% { box-shadow: 0 0 0 4px rgba(196, 68, 68, 0.35); }
+  0%, 100% { box-shadow: none; }
+  50% { box-shadow: 0 0 0 3px rgba(255, 200, 180, 0.55); }
 }
+/* 待确认提示：贴左侧 rail 旁 */
 .mem-pending-toast {
   position: fixed;
-  right: 16px;
-  bottom: 120px;
+  left: 140px;
+  bottom: 20px;
   z-index: 39;
-  max-width: min(320px, calc(100vw - 32px));
+  max-width: min(280px, calc(100vw - 160px));
   padding: 10px 14px;
   border: 3px solid #8a3030;
   border-radius: var(--radius);
@@ -1387,22 +1525,20 @@ body { background: #c8b89a; }
 .mem-pick-tag.pick-all { background: #d8ecd8; color: #2a502a; }
 .mem-score { flex: 0 0 auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .mem-origin-tag { margin: 0; font-size: 10px; font-weight: 700; color: var(--muted); }
-.float-fab-badge {
-  position: absolute;
-  top: -6px; right: -6px;
-  min-width: 18px; height: 18px; padding: 0 4px;
-  border-radius: 9px;
-  background: #c44; color: #fff;
-  font-size: 10px; font-weight: 800;
-  display: flex; align-items: center; justify-content: center;
-  border: 2px solid #fff;
+/* 浮窗遮罩：点空白收起（低于浮窗、高于主内容） */
+.float-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: transparent;
 }
+/* 小窗：从左侧「我」旁弹出 */
 .float-win {
   position: fixed;
-  right: 16px;
-  bottom: 120px;
+  left: 140px;
+  bottom: 72px;
   z-index: 41;
-  width: min(380px, calc(100vw - 24px));
+  width: min(380px, calc(100vw - 160px));
   max-height: min(62vh, 520px);
   display: flex;
   flex-direction: column;
@@ -1492,8 +1628,10 @@ body { background: #c8b89a; }
 }
 .mem-btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .mem-btn.ghost:hover { color: var(--ink); background: rgba(255,255,255,.5); }
+.mem-btn.ghost.danger { color: #a04040; }
+.mem-btn.ghost.danger:hover { color: #c03030; background: #fff0f0; }
 .mem-tabs {
-  display: flex; gap: 4px; margin-bottom: 8px;
+  display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px;
   border-bottom: 2px solid var(--line-soft); padding-bottom: 6px;
 }
 .mem-tab {
@@ -1508,6 +1646,9 @@ body { background: #c8b89a; }
 .mem-badge {
   font-size: 10px; font-weight: 800; padding: 0 5px; border-radius: 8px;
   background: #e8a0a0; color: #5a2020;
+}
+.mem-badge.soft {
+  background: #e0d8d0; color: #5a5048;
 }
 .mem-list {
   margin: 0; padding: 0; list-style: none;
