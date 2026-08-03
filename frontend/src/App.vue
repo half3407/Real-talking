@@ -340,10 +340,11 @@ const lastRequestedId = ref(null)    // 最近请过谁,卡片高亮用
 // 卡片上展示的补充信息(不进 prompt;自我介绍见 LOCAL_OPENERS.intro)
 const PERSONA_META = {
   gentle:    { title: '糕点店少女', blurb: '共情 · 不评判' },
-  rational:  { title: '心理动力学医生', blurb: '归因 · 微小处方' },
-  detective: { title: '私家侦探', blurb: '抓矛盾 · 追诱因' },
-  profit:    { title: '战略顾问', blurb: '成本 · 收益 · 筹码' },
+  rational:  { title: '心理动力学医生', blurb: '结构 · 微小处方' },
+  detective: { title: '叙事质检', blurb: '细节 · 矛盾 · 真相' },
+  profit:    { title: '资源顾问', blurb: '时间 · 精力 · 选项' },
   qiang:     { title: '过来人', blurb: '大白话 · 先损后帮' },
+  goutou:    { title: '恋爱关系参谋', blurb: '事实 · 建议 · 停止条件' },
 }
 function personaMeta(id) {
   return PERSONA_META[id] || { title: '好友', blurb: '' }
@@ -364,71 +365,71 @@ const stick = ref(true)   // 是否"粘"在底部自动跟随;用户往上翻时
 // 空会话点卡片:不调 DeepSeek。intro 留给以后卡片旁展示;聊天气泡只随机一条 lines(每人 10 条)
 const LOCAL_OPENERS = {
   gentle: {
-    // Yuzuha · 十六岁、步行街糕点店
-    intro: '我叫 Yuzuha，十六岁，常在家里的糕点店帮忙。说话轻轻的，想先听你把心里话写下来。',
+    // 小暖 · 十六岁、步行街糕点店
+    intro: '我是小暖，十六岁，常在家里的糕点店帮忙。说话轻轻的，想先听你把心里话写下来。',
     lines: [
-      '嗯嗯，我在这里哦。今天心里装了什么，想慢慢说给我听吗？不用一次讲完，想到哪写到哪就好呀。',
-      '你好呀。店里刚出炉的味道好像还在——我也可以安安静静陪你坐一会儿。有想说的写下来，写完再点我。',
-      '没关系哦，不知道从哪开口也很正常。先写一句「我今天有点累」也完全可以。我在听呢。',
-      'Yuzuha 在哦。你要是愿意，就像跟邻家朋友讲今天发生的事一样，写给我看吧。',
-      '外面步行街好热闹，这里可以安静一点。你想从哪一段开始写都可以，我不会催你。',
+      '嗯嗯，小暖在这里哦。今天心里装了什么，想慢慢说给我听吗？不用一次讲完，想到哪写到哪就好呀。',
+      '你好呀。店里刚出炉的味道好像还在——小暖也可以安安静静陪你坐一会儿。有想说的写下来，写完再点我。',
+      '没关系哦，不知道从哪开口也很正常。先写一句「我今天有点累」也完全可以。小暖在听呢。',
+      '小暖在哦。你要是愿意，就像跟邻家朋友讲今天发生的事一样，写给我看吧。',
+      '外面步行街好热闹，这里可以安静一点。你想从哪一段开始写都可以，小暖不会催你。',
       '如果现在只想吐槽一点点，也没关系。先丢一行字上来，我们再一点点展开，好不好？',
-      '你不用把自己讲得很完整。碎片、情绪、名字记不清的人……写下来就行，Yuzuha 会接着听。',
-      '嗯，我在。写完日记再点我一次，我会认真看完再回你，不着急给大道理哦。',
-      '有时候心里乱，是因为话还堵着。先让它们跑到纸上（屏幕上）吧，我在这边等你。',
-      '嗨。今天有没有一件小事，让你开心或难受了一下？写给我，我们从那件小事聊起也很好呀。',
+      '你不用把自己讲得很完整。碎片、情绪、名字记不清的人……写下来就行，小暖会接着听。',
+      '嗯，小暖在。写完日记再点我一次，我会认真看完再回你，不着急给大道理哦。',
+      '有时候心里乱，是因为话还堵着。先让它们跑到纸上（屏幕上）吧，小暖在这边等你。',
+      '嗨。今天有没有一件小事，让你开心或难受了一下？写给小暖，我们从那件小事聊起也很好呀。',
     ],
   },
   rational: {
-    // Dr. Vito · 心理动力学医生
-    intro: '我是 Dr. Vito，心理动力学取向。少鸡汤，多看结构；建议会尽量小而可执行。',
+    // Dr. Vito · 心理动力学医生（不抢军师话术）
+    intro: 'Dr.Vito。看防御与重复模式，开微小处方。恋爱怎么回消息——那是军师的活。',
     lines: [
-      '你好。你可以先像写病历一样，把最近困扰你的事摊开——不必工整。写完再点我，我们从「你怎么了」开始看。',
-      '我在。不急着给结论。请先用你自己的话，描述一件具体的事，或一种反复出现的感受。',
-      '空白也没关系，说明你还在组织语言。把想到的片段丢进来就行。准备好被分析时，再叫我。',
-      '请尽量写「发生了什么」而不是只写「我好难受」。材料越具体，归因越不容易漂。',
-      '你可以按时间线写：起因、你的反应、事后你怎么解释自己。写完点卡片，我再回应。',
-      '若你不确定从哪开口，就写最近一次让你情绪明显波动的场景。细节比形容词更有用。',
-      '我不会先安慰你。先把事实与感受分开写一点——哪怕两三段。写完再点我。',
-      '今天我们从材料开始。请留下：谁、在什么情境、你做了什么、你事后告诉自己什么。',
-      '沉默可以。但分析需要文本。准备好时，把草稿丢进输入框并发送，再点这张卡。',
-      '……我在。你准备好被认真对待时，开始写。不必完美，完整一点就好。',
+      '你好。把最近反复卡住的事摊开即可，不必工整。写完点我，我们看结构，不聊鸡汤。',
+      '我在。先写一件具体的事，或一种反复出现的感受与你事后怎么解释自己。',
+      '若你只是难受，也先写下来；我会登记情绪，再问材料。准备好被分析时点我。',
+      '请尽量写「发生了什么」而不只是「我好难受」。细节越多，归因越稳。',
+      '时间线很有用：起因、你的反应、你对自己说的那句话。写完再点卡片。',
+      '恋爱话术、止损剧本可以去点狗头军师。我这边专注：你内在在重复什么。',
+      '不急着给大结论。片段、矛盾、说不出口的半句——丢进来就行。',
+      '今天从材料开始：谁、情境、你做了什么、你事后如何评价自己。',
+      '沉默可以。分析需要文本。草稿进输入框并发送后，再点这张卡。',
+      '……我在。你准备好被认真对待时开始写。完整优先于完美。',
     ],
   },
   detective: {
-    // Pierce / 代号 X
-    intro: 'Pierce。更在意逻辑、缺口和矛盾；不太接「我好难过」本身——而是会追诱因。',
+    // 毛探长 · 叙事质检（气质参考毛利小五郎，非版权角色）
+    intro: '毛探长。查的是你讲给自己听的故事：矛盾、省略、对不上的地方。',
     lines: [
-      '在。先把陈述写清楚：发生了什么、你做了什么、你得到了什么结论。写完点我，我会找缝。',
-      '请注意：空案卷我无事可查。先留下记录——时间线、人物、你省略的「没什么」。',
-      '你现在沉默，本身也可以是线索。若愿意开口，把最想藏起来的那句也写上。然后点我。',
-      '别先总结「我就是不行」。先写可核对的事实：次数、拒绝过什么、答应过什么。',
-      '从最近一次冲突或决定写起。谁说了什么，你怎么回应，结果是什么。材料到位再点名。',
-      '这里存在一种可能：你还没把关键变量写出来。先写，我再判断缺了哪一块。',
-      '我需要前后一致的叙述。自相矛盾没关系——写下来，我正好用来拆。',
-      '「就那样」「没什么」请展开成具体事件。否则我只能问：诱因是什么？',
-      '案卷第一页可以很乱。乱比空白有用。先倾倒，再点卡片。',
-      '准备好了就输入。我会读字，不读气氛。',
+      '咳咳，人呢？先把案发经过写清楚：发生了什么、你做了什么、你得出什么结论。写完点我，我找缝。',
+      '空案卷本探长也没辙。留下时间线、人物，还有你想用「没什么」糊弄过去的那句。',
+      '自相矛盾没关系——写下来正好拆。先倒材料，再点卡片。',
+      '别急着给自己盖章「我就是不行」。先写可核对的事实：次数、原话、谁先联系。',
+      '从最近一次冲突或决定写起。材料到位，本探长再标哪儿对不上。',
+      '「就那样」？展开。否则我只能问：缺口在哪、诱因是什么？',
+      '我不写安慰长文，会登记你的情绪标签，然后追材料。想被哄先找小暖。',
+      '案卷可以乱，不能空。想到哪写到哪，写完点我。',
+      '要是你在跟自己抬杠，正反论点都写上——对不上的地方，就是突破口。',
+      '准备好了就输入。本探长读字，不读空气。',
     ],
   },
   profit: {
-    // Mercer · 利益顾问
-    intro: '在下Mercer。感情我会折算成时间、情绪和机会成本；选项会标收益与风险。',
+    // Mercer · 资源与决策（不主打恋爱话术）
+    intro: 'Mercer。时间精力注意力都是仓位。选项标收益与风险；不写情话剧本。',
     lines: [
-      '说。先把处境当一页简报写下来：你在耗什么、想得到什么。写完点我，我按筹码说话。',
-      '空盘没法报价。先输入你的成本与诉求——混乱也行，我来理。准备好了再点这张卡。',
-      '我不会先哄你。你先把事实摊开，再决定要不要买我的分析。日记写在下面。',
-      '用三条写：沉没成本、当前损耗、你真正想最大化的目标。写完点我。',
-      '人际关系也可以列：对方能给你什么，你在付什么。先列，再谈策略。',
-      '别从「我该不该愧疚」起笔。从「继续下去的收益/风险」起笔。然后点卡片。',
-      '简报不需要漂亮，需要可比较。有数字写数字，没数字写频率和时长。',
-      'A/B 选择还没成形也没关系。先写你卡住的那个决策点。我来标收益与风险。',
-      '时间就是仓位。你最近三周把注意力主要砸在哪了？写清楚再叫我。',
-      '材料齐了点我。我会直接，不会陪你绕情绪的远路。',
+      '说。把处境当一页简报：你在耗什么、想守住什么。写完点我，我做选项表。',
+      '空盘没法报价。成本与诉求先打出来——乱也行。齐了点这张卡。',
+      '用三条写：已投入（沉没）、当前每周损耗、你真正想最大化的目标。',
+      '关系议题可以谈互惠与止损的资源含义；「这句怎么回」去点狗头军师。',
+      '别只从愧疚起笔。从「继续 / 观察 / 降级」的收益风险起笔也行。',
+      '有数字写数字，没数字写频率和时长。可比较比漂亮重要。',
+      '最近三周注意力主要砸在哪？写清楚，我帮你看仓位是否偏科。',
+      'A/B 还没成形也没关系。先写卡住的决策点，我来拆选项。',
+      '我不会先哄你。简报摊开后，再决定要不要买我这页分析。',
+      '材料齐了点我。短句、直接，不绕情绪远路。',
     ],
   },
   qiang: {
-    // BrotherQiang · 强哥
+    // 强哥
     intro: '叫我强哥就成。走过南闯过北，嘴上带刺，真出事了不会跟你贫。专治想太多和矫情。',
     lines: [
       '哟，来了？别站着干愣，有啥糟心事先打字打出来。打完再点哥，哥再损你两句——顺便给实招。',
@@ -441,6 +442,22 @@ const LOCAL_OPENERS = {
       '老弟老妹儿，别等灵感。想到一句发一句，发完再点强哥。',
       '真要哭也行，先写。写完点我；要是大事，哥也不跟你贫。',
       '听哥的：先输出，再分析。键盘给你，哥在这。',
+    ],
+  },
+  goutou: {
+    // 狗头军师 · 恋爱/关系参谋
+    intro: '狗头军师。恋爱与关系参谋：先接情绪，再拆事实，给能做的下一步和何时该停。',
+    lines: [
+      '在。先把局面摊开：你是谁、对方是谁、最近三件关键互动、你想推进还是止损。写完点我，我们拆事实再谈招。',
+      '别先问「TA到底喜不喜欢我」——先写可观察的：谁主动、谁兑现、你投入了什么。材料齐了点卡片。',
+      '只想问「这句怎么回」也行：把对方原话和你的关系阶段写上，我先给一条能直接发的。',
+      '暧昧、已读不回、吵架、投入不对等……选一个主问题写清楚。我不会替你读心，会帮你看互惠。',
+      '高情绪时先别连发。把此刻最想发出去的那句打在这儿（先别真发），我们一起看风险。',
+      '可以写得很乱。我来分成：事实、推测、未知，再给一个首选动作和观察窗口。',
+      '如果你已经决定要退出或降温，也直说——军师不硬推销「再冲一把」。',
+      '多人纠结？分开写对象代号和你各自付出的，别混成一锅。写完点我。',
+      '安全优先：有暴力、跟踪、胁迫苗头先写出来，我们不走「怎么赢回」那条歪路。',
+      '准备好了就输入。我站你这边，但站的是你的边界和选择权，不是「一定要得到某个人」。',
     ],
   },
 }
@@ -495,20 +512,60 @@ function deleteConversation(id) {
 // 每个人格的气泡底色 —— 想改颜色,改这里就行。
 // 左边是人格 id(和后端 PERSONAS 的 key 一致),右边是颜色(#RRGGBB 十六进制)
 const PERSONA_COLORS = {
-  gentle:    '#fbeaf2',   // 🐰 Yuzuha
+  gentle:    '#fbeaf2',   // 🐰 小暖
   rational:  '#fff1e6',   // 👩‍⚕️ Dr. Vito
-  detective: '#eef7e9',   // 🕵️ Pierce
+  detective: '#eef7e9',   // 🕵️ 毛探长
   profit:    '#eaf4ff',   // 💰 Mercer
-  qiang:     '#eeecff',   // 🧔 BrotherQiang
+  qiang:     '#eeecff',   // 🧔 强哥
+  goutou:    '#fff8e7',   // 🐶 狗头军师
 }
 function personaColor(p) {
   if (!p) return '#ffffff'
   return PERSONA_COLORS[p.id] || '#f0f0f0'   // 没配色的人格用浅灰兜底
 }
 
-// 静态立绘(已回滚帧动画)
+// 静态立绘：默认 card.png + 像素渲染
+// 高清 jpg/webp 须登记扩展名，并走 is-photo（image-rendering: auto）
+// 换图后：public/personas/{id}/card.{png|jpg}，并在此更新表；硬刷新避免缓存
+const PERSONA_PORTRAIT = {
+  // id: { ext, photo }  photo=true → 不做 pixelated
+  goutou:    { ext: 'jpg', photo: true },
+  detective: { ext: 'jpg', photo: true },
+  // gentle / rational / profit / qiang → 默认 png 像素图
+}
+function portraitExt(personaId) {
+  const cfg = PERSONA_PORTRAIT[personaId]
+  return (cfg && cfg.ext) || 'png'
+}
 function portraitUrl(personaId, kind = 'card') {
-  return `/personas/${personaId}/${kind}.png`
+  // 版本号：换图后可 +1，逼浏览器丢掉旧 404/旧图缓存
+  return `/personas/${personaId}/${kind}.${portraitExt(personaId)}?v=3`
+}
+function portraitIsPhoto(personaId) {
+  const cfg = PERSONA_PORTRAIT[personaId]
+  if (cfg && typeof cfg.photo === 'boolean') return cfg.photo
+  const ext = portraitExt(personaId)
+  return ext === 'jpg' || ext === 'jpeg' || ext === 'webp'
+}
+function onPortraitError(e) {
+  // 扩展名写错时自动试 png ↔ jpg，仍失败则隐藏，避免裂图
+  const el = e && e.target
+  if (!el) return
+  const tried = el.dataset.altTried || ''
+  const src = el.getAttribute('src') || ''
+  if (!tried.includes('jpg') && /\.png(\?|$)/i.test(src)) {
+    el.dataset.altTried = tried + 'jpg'
+    el.src = src.replace(/\.png(\?|$)/i, '.jpg$1')
+    el.classList.add('is-photo')
+    return
+  }
+  if (!tried.includes('png') && /\.jpe?g(\?|$)/i.test(src)) {
+    el.dataset.altTried = tried + 'png'
+    el.src = src.replace(/\.jpe?g(\?|$)/i, '.png$1')
+    el.classList.remove('is-photo')
+    return
+  }
+  el.style.visibility = 'hidden'
 }
 function isTalking(personaId) {
   return loading.value && lastRequestedId.value === personaId
@@ -822,32 +879,37 @@ onMounted(async () => {
         </div>
       </header>
 
-      <p class="hint">先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录</p>
-
-      <div class="personas">
-        <button v-for="p in personas" :key="p.id" type="button"
-                :class="['persona-card', { active: lastRequestedId === p.id, talking: isTalking(p.id) }]"
-                :style="{ '--tint': personaColor(p) }"
-                :disabled="loading"
-                :title="!messages.some(m => m.role === 'user')
-                  ? `点 ${p.name}：本地开场，不调用模型`
-                  : (speakCountSinceUser[p.id]
-                    ? `本轮已请 ${speakCountSinceUser[p.id]} 次，再点将请 ${p.name} 继续深入`
-                    : `点 ${p.name} 请他根据当前记录回复`)"
-                @click="requestPersona(p.id)">
-          <span v-if="speakCountSinceUser[p.id]" class="order">{{ speakCountSinceUser[p.id] }}</span>
-          <div class="card-left">
+      <div class="persona-bar">
+        <p class="hint" title="先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录">
+          先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录
+        </p>
+        <div class="personas">
+          <button v-for="p in personas" :key="p.id" type="button"
+                  :class="['persona-card', { active: lastRequestedId === p.id, talking: isTalking(p.id) }]"
+                  :style="{ '--tint': personaColor(p) }"
+                  :disabled="loading"
+                  :title="!messages.some(m => m.role === 'user')
+                    ? `点 ${p.name}：本地开场，不调用模型`
+                    : (speakCountSinceUser[p.id]
+                      ? `本轮已请 ${speakCountSinceUser[p.id]} 次，再点将请 ${p.name} 继续深入`
+                      : `点 ${p.name} 请他根据当前记录回复`)"
+                  @click="requestPersona(p.id)">
+            <span v-if="speakCountSinceUser[p.id]" class="order">{{ speakCountSinceUser[p.id] }}</span>
             <div class="card-portrait">
-              <img class="persona-art" :src="portraitUrl(p.id, 'card')" :alt="p.name"
-                   width="72" height="72" draggable="false" />
+              <img class="persona-art" :class="{ 'is-photo': portraitIsPhoto(p.id) }"
+                   :src="portraitUrl(p.id, 'card')" :alt="p.name"
+                   width="52" height="52" draggable="false"
+                   @error="onPortraitError" />
             </div>
-            <div class="p-name">{{ p.name }}</div>
-            <div class="p-tags">{{ personaMeta(p.id).blurb }}</div>
-          </div>
-          <div class="card-body">
-            <p class="p-intro">{{ personaIntro(p.id) }}</p>
-          </div>
-        </button>
+            <div class="card-meta">
+              <div class="p-name">{{ p.name }}</div>
+              <div class="p-tags">{{ personaMeta(p.id).blurb }}</div>
+            </div>
+            <div class="card-expand" aria-hidden="true">
+              <p class="p-intro">{{ personaIntro(p.id) }}</p>
+            </div>
+          </button>
+        </div>
       </div>
 
       <div class="chat" ref="chatBox" @scroll="onScroll">
@@ -862,8 +924,10 @@ onMounted(async () => {
           <div class="bubble"
                :style="m.role === 'assistant' && m.persona ? { background: personaColor(m.persona) } : null">
             <div v-if="m.role === 'assistant' && m.persona" class="who">
-              <img class="who-art" :src="portraitUrl(m.persona.id, 'card')"
-                   :alt="m.persona.name" width="40" height="40" draggable="false" />
+              <img class="who-art" :class="{ 'is-photo': portraitIsPhoto(m.persona.id) }"
+                   :src="portraitUrl(m.persona.id, 'card')"
+                   :alt="m.persona.name" width="40" height="40" draggable="false"
+                   @error="onPortraitError" />
               <span class="who-name">{{ m.persona.name }}</span>
             </div>
             <div v-else-if="m.role === 'user'" class="who user-who">
@@ -1613,7 +1677,7 @@ body { background: #c8b89a; }
 }
 .profile-avatar-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   margin-bottom: 12px;
   max-height: 220px;
@@ -1883,95 +1947,180 @@ body { background: #c8b89a; }
 .rag-score.score-lo { color: #a05040; }
 .rag-hit-text { flex: 1; line-height: 1.4; word-break: break-word; }
 
+/* ---- 提示 + 人格卡同一行 ---- */
+.persona-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 8px;
+  min-height: 0;
+  overflow: visible;
+  position: relative;
+  z-index: 3;
+}
 .hint {
-  font-size: 12px; color: var(--muted); margin: 0 0 10px;
-  padding: 6px 10px; background: var(--panel-2); border: 2px dashed var(--line-soft);
+  flex: 0 1 42%;
+  min-width: 220px;
+  max-width: 400px;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 2px dashed var(--line-soft);
   border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  /* 与卡片同高内正常折行，尽量读全 */
+  overflow: hidden;
 }
 
-/* ---- 大人格卡片: 立绘 + 信息 + 自我介绍 ---- */
+/* 人格卡：左大头像 + 右侧名/关键字；长简介悬停展开 */
 .personas {
-  display: grid;
-  /* 固定五列同一排；单卡变窄，右侧尽量全给简介 */
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-  margin-bottom: 8px;
+  flex: 1 1 66%;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
   overflow: visible;
-  padding: 0;
+  padding: 1px 0;
 }
 .persona-card {
   position: relative;
-  display: flex; flex-direction: row; align-items: stretch; gap: 5px;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
   text-align: left;
   min-width: 0;
-  padding: 4px;
-  border: 3px solid var(--line);
-  border-radius: var(--radius);
+  padding: 5px 7px 5px 5px;
+  border: 2px solid var(--line);
+  border-radius: 6px;
   background: linear-gradient(180deg, #fffdf6 0%, var(--tint, var(--panel-2)) 100%);
   cursor: pointer;
-  font: inherit; color: var(--ink);
-  box-shadow: 3px 3px 0 rgba(58, 46, 34, 0.12);
-  transition: transform .12s, box-shadow .12s, border-color .12s;
+  font: inherit;
+  color: var(--ink);
+  box-shadow: 1px 1px 0 rgba(58, 46, 34, 0.08);
+  transition:
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.18s ease;
+  z-index: 1;
 }
-.persona-card:hover:not(:disabled) {
-  transform: translate(-1px, -2px);
-  box-shadow: 5px 5px 0 rgba(58, 46, 34, 0.16);
+.persona-card:hover:not(:disabled),
+.persona-card:focus-visible:not(:disabled) {
+  z-index: 20;
+  transform: translateY(-2px) scale(1.02);
+  box-shadow: 2px 5px 0 rgba(58, 46, 34, 0.12);
   border-color: var(--wood);
+  outline: none;
 }
 .persona-card:disabled { opacity: .7; cursor: not-allowed; }
 .persona-card.active {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft), 3px 3px 0 rgba(61, 122, 74, 0.2);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .persona-card.talking { border-color: #3d6aaa; }
 .persona-card .order {
-  position: absolute; top: -8px; right: -8px; min-width: 22px; height: 22px; padding: 0 5px;
-  background: var(--wood-dark); color: #f4e8c8; border: 2px solid #2a2018; border-radius: 4px;
-  font-size: 11px; font-weight: 800;
-  display: flex; align-items: center; justify-content: center; z-index: 1;
-}
-.card-left {
-  flex: 0 0 auto; width: 72px;
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  position: absolute; top: -5px; right: -4px; min-width: 15px; height: 15px; padding: 0 3px;
+  background: var(--wood-dark); color: #f4e8c8; border: 1px solid #2a2018; border-radius: 3px;
+  font-size: 9px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center; z-index: 2;
 }
 .card-portrait {
-  padding: 2px; background: #2a2018; border-radius: 4px;
-  box-shadow: inset 0 0 0 2px #8a7050;
+  flex: 0 0 auto;
+  padding: 2px;
+  background: #2a2018;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px #8a7050;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.persona-card:hover:not(:disabled) .card-portrait,
+.persona-card:focus-visible:not(:disabled) .card-portrait {
+  transform: scale(1.04);
 }
 .persona-art {
-  width: 72px; height: 72px; display: block; border-radius: 2px;
+  width: 52px; height: 52px; display: block; border-radius: 2px;
   object-fit: cover; object-position: top center;
   image-rendering: pixelated; image-rendering: crisp-edges;
   background: #e8dcc0;
 }
+.persona-art.is-photo {
+  image-rendering: auto;
+  object-position: center center;
+}
+.card-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  text-align: left;
+}
 .p-name {
-  font-size: 11px; font-weight: 800; letter-spacing: .01em;
-  color: var(--wood-dark); text-align: center; line-height: 1.15;
+  font-size: 12px; font-weight: 800; letter-spacing: .01em;
+  color: var(--wood-dark); text-align: left; line-height: 1.2;
   max-width: 100%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .p-tags {
-  font-size: 9px; color: var(--muted); font-weight: 600;
-  text-align: center; line-height: 1.2;
+  font-size: 10px; color: var(--muted); font-weight: 600;
+  text-align: left; line-height: 1.25;
+  max-width: 100%;
+  /* 关键字可折两行，避免被挤没 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
 }
-.card-body {
-  flex: 1 1 auto; min-width: 0;
-  display: flex; align-items: stretch; /* 右侧铺满，不上下留白 */
+/* 长简介：悬停浮层 */
+.card-expand {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 3px);
+  width: 100%;
+  min-width: 160px;
+  max-width: min(260px, 80vw);
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transform: translateY(-4px) scale(0.98);
+  transform-origin: top left;
+  transition:
+    max-height 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease,
+    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 30;
+}
+.persona-card:hover:not(:disabled) .card-expand,
+.persona-card:focus-visible:not(:disabled) .card-expand {
+  max-height: 130px;
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 .p-intro {
   margin: 0;
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: 100%;
-  padding: 4px 6px;
-  font-size: 13px; line-height: 1.35; color: #4a3c30;
-  background: rgba(255,255,255,.6); border: 2px solid var(--line-soft);
-  border-radius: 3px;
-  overflow: visible;
+  padding: 7px 9px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #4a3c30;
+  text-align: left;
+  background: #fffdf8;
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 18px rgba(42, 32, 24, 0.14);
   white-space: pre-wrap;
-  /* 简介贴顶铺满右侧，不垂直居中 */
-  display: block;
   box-sizing: border-box;
+  max-height: 118px;
+  overflow-y: auto;
 }
 
 /* ---- 对话区 ---- */
@@ -2012,6 +2161,10 @@ body { background: #c8b89a; }
   border-radius: 3px; border: 2px solid #2a2018; background: #e8dcc0;
   image-rendering: pixelated; image-rendering: crisp-edges; flex: 0 0 auto;
 }
+.who-art.is-photo {
+  image-rendering: auto;
+  object-position: center center;
+}
 .who-name { font-size: 14px; font-weight: 800; color: var(--wood-dark); }
 
 /* ---- 输入 ---- */
@@ -2035,19 +2188,33 @@ body { background: #c8b89a; }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); }
 .send-btn:disabled { background: #a09080; border-color: #706050; cursor: not-allowed; }
 
-@media (max-width: 1100px) {
-  .personas { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
-  .card-left { width: 64px; }
-  .persona-art { width: 64px; height: 64px; }
-  .p-name { font-size: 10px; }
-  .p-intro { font-size: 10.5px; padding: 3px 4px; line-height: 1.3; }
+@media (hover: none) {
+  .persona-card:focus .card-expand {
+    max-height: 130px;
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (max-width: 1200px) {
+  .hint { flex: 0 1 30%; min-width: 150px; font-size: 12px; padding: 7px 10px; }
+  .persona-art { width: 46px; height: 46px; }
+  .p-name { font-size: 11px; }
+  .p-tags { font-size: 9.5px; }
 }
 @media (max-width: 900px) {
   .sidebar { display: none; }
-  /* 窄屏才允许换行，优先保证可读 */
-  .personas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .card-left { width: 72px; }
-  .persona-art { width: 72px; height: 72px; }
-  .p-intro { font-size: 11px; padding: 4px 5px; }
+  .persona-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .hint {
+    flex: none;
+    max-width: none;
+    font-size: 12.5px;
+  }
+  .personas { flex-wrap: wrap; }
+  .persona-card { flex: 1 1 calc(50% - 5px); min-width: 140px; }
+  .persona-art { width: 48px; height: 48px; }
 }
 </style>

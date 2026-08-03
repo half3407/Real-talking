@@ -75,5 +75,8 @@ def test_personas_public(client):
     assert r.status_code == 200
     data = r.json()
     assert isinstance(data, list)
-    assert len(data) >= 1
+    assert len(data) >= 6
     assert "id" in data[0]
+    ids = {p["id"] for p in data}
+    assert "goutou" in ids
+    assert "gentle" in ids

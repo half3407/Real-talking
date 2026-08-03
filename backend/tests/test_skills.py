@@ -23,7 +23,27 @@ def test_skills_for_rational_includes_vito():
     assert "本轮 Skill" in block
 
 
+def test_skills_for_goutou_includes_counsel():
+    block = skills_for_persona("goutou")
+    assert block
+    assert "goutou_relationship_counsel" in block
+    assert "情绪落地" in block or "事实" in block
+
+
+def test_load_goutou_skill_file():
+    text = load_skill_text("goutou_relationship_counsel")
+    assert text
+    assert "禁止" in text or "安全" in text
+
+
 def test_skills_for_gentle_empty():
     # 默认未挂 skill
     assert skills_for_persona("gentle") == ""
     assert skills_for_persona("unknown_persona") == ""
+
+
+def test_personas_include_goutou():
+    from personas_data import PERSONAS
+
+    assert "goutou" in PERSONAS
+    assert PERSONAS["goutou"]["name"]

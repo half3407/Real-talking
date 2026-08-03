@@ -17,6 +17,7 @@ _SKILLS_DIR = os.path.dirname(os.path.abspath(__file__))
 # 以后加 skill：改此表 + 新增 md 文件即可
 PERSONA_SKILLS: dict[str, list[str]] = {
     "rational": ["vito_clinical_three_steps"],
+    "goutou": ["goutou_relationship_counsel"],
     # "gentle": [],
     # "qiang": ["qiang_action_close"],
 }
