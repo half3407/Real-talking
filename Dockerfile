@@ -11,9 +11,9 @@ RUN npm run build
 # 本地若要完整 RAG 镜像，可: docker build --build-arg REQ_FILE=requirements.txt .
 FROM python:3.12-slim
 WORKDIR /app
-ARG REQ_FILE=requirements-space.txt
-COPY backend/requirements-space.txt backend/requirements.txt ./
-RUN pip install --no-cache-dir -r ${REQ_FILE}
+# 硬编码轻量依赖文件名，避免 ARG 在部分构建环境未展开
+COPY backend/requirements-space.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ ./
 COPY --from=frontend /app/frontend/dist ./static
 ENV PORT=7860
