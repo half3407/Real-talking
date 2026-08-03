@@ -524,13 +524,12 @@ function personaColor(p) {
   return PERSONA_COLORS[p.id] || '#f0f0f0'   // 没配色的人格用浅灰兜底
 }
 
-// 静态立绘：默认 card.png + 像素渲染
-// 高清 jpg/webp 须登记扩展名，并走 is-photo（image-rendering: auto）
-// 换图后：public/personas/{id}/card.{png|jpg}，并在此更新表；硬刷新避免缓存
+// 静态立绘：默认 /personas/{id}/card.png + 像素渲染
+// 高清图可用 flat 路径 /personas_files/{id}.jpg（避开个别系统目录锁死问题）
+// photo=true → is-photo（image-rendering: auto），避免高清被 pixelated 撕碎
 const PERSONA_PORTRAIT = {
-  // id: { ext, photo }  photo=true → 不做 pixelated
-  goutou:    { ext: 'jpg', photo: true },
-  detective: { ext: 'jpg', photo: true },
+  goutou:    { ext: 'jpg', photo: true, flat: true },
+  detective: { ext: 'jpg', photo: true, flat: true },
   // gentle / rational / profit / qiang → 默认 png 像素图
 }
 function portraitExt(personaId) {
@@ -538,8 +537,12 @@ function portraitExt(personaId) {
   return (cfg && cfg.ext) || 'png'
 }
 function portraitUrl(personaId, kind = 'card') {
-  // 版本号：换图后可 +1，逼浏览器丢掉旧 404/旧图缓存
-  return `/personas/${personaId}/${kind}.${portraitExt(personaId)}?v=3`
+  const cfg = PERSONA_PORTRAIT[personaId]
+  // 版本号：换图后可 +1 清缓存
+  if (cfg && cfg.flat) {
+    return `/personas_files/${personaId}.${cfg.ext || 'jpg'}?v=4`
+  }
+  return `/personas/${personaId}/${kind}.${portraitExt(personaId)}?v=4`
 }
 function portraitIsPhoto(personaId) {
   const cfg = PERSONA_PORTRAIT[personaId]
