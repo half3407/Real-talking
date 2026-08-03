@@ -4,17 +4,20 @@ WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm install
 COPY frontend/ ./
-RUN npm run build          # 产物在 /app/frontend/dist
+RUN npm run build
 
-# ---- 第二阶段:Python 后端,并把前端产物一起带上 ----
+# ---- 第二阶段:Python 后端 + 前端静态产物 ----
+# HF Space 默认用轻量依赖（requirements-space.txt），避免 chromadb/torch 构建失败。
+# 本地若要完整 RAG 镜像，可: docker build --build-arg REQ_FILE=requirements.txt .
 FROM python:3.12-slim
 WORKDIR /app
-COPY backend/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+ARG REQ_FILE=requirements-space.txt
+COPY backend/requirements-space.txt backend/requirements.txt ./
+RUN pip install --no-cache-dir -r ${REQ_FILE}
 COPY backend/ ./
-# 把上一阶段构建好的前端,复制到后端的 static/(main.py 会从这里端出去)
 COPY --from=frontend /app/frontend/dist ./static
 ENV PORT=7860
+# 标记：Space 上 RAG 可选降级
+ENV RT_LIGHT_RAG=1
 EXPOSE 7860
-# 监听 0.0.0.0 + 平台分配的 $PORT
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT}"]

@@ -14,6 +14,7 @@ pinned: false
 - 后端:FastAPI(把消息流式转发给大模型)
 - 前端:Vue3 + Vite
 - 大模型:BYOK(用户自带 key),OpenAI 兼容接口,默认 DeepSeek
+- **Hugging Face Space**：Docker 使用轻量依赖（不含本地 embedding/Chroma），**圆桌聊天可用**；知识库 RAG 在 Space 上会自动降级跳过。本地完整 RAG 请 `pip install -r requirements.txt` 并 seed。
 
 ## 怎么跑起来(第一步:单人格流式对话)
 

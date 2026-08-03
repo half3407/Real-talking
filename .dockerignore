@@ -8,3 +8,12 @@ frontend/dist
 .git
 .claude
 .env
+backend/rag/chroma_data/
+backend/rag/chroma_data_v2/
+backend/data/*.db
+backend/tests/
+backend/.pytest_cache/
+backend/requirements-dev.txt
+docs/
+scripts/
+**/*.bak*

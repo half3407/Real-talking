@@ -10,30 +10,36 @@ RAG 对外入口（阶段 A）
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from rag import config
 from rag.chunking import split_text
-from rag.embedder import Embedder
-from rag import store as store_mod
-from rag import retrieve as retrieve_mod
+
+if TYPE_CHECKING:
+    from rag.embedder import Embedder
 
 # 模块级单例，避免每次 search 都重新加载模型
-_embedder: Embedder | None = None
+# 不在 import 时加载 Embedder/chromadb，方便 Space 轻量镜像启动
+_embedder: Any = None
 
 
-def init_rag(force_reload: bool = False) -> Embedder:
+def init_rag(force_reload: bool = False):
     """
     初始化 embedding 模型与 Chroma。
     首次调用会较慢（下载/加载模型）；之后复用同一实例。
+    依赖未装时会抛 RuntimeError（main 的 lifespan 已捕获）。
     """
     global _embedder
+    from rag.embedder import Embedder
+    from rag import store as store_mod
+
     if _embedder is None or force_reload:
         _embedder = Embedder()
-        # 确保 collection 存在
         store_mod.get_or_create_collection(_embedder)
     return _embedder
 
 
-def _require() -> Embedder:
+def _require():
     if _embedder is None:
         raise RuntimeError("请先调用 init_rag()。")
     return _embedder
@@ -45,6 +51,8 @@ def add_texts(texts: list[str] | str, source: str = "manual", clear_first: bool 
 
     clear_first=True 时先清空 collection（seed 脚本常用）。
     """
+    from rag import store as store_mod
+
     emb = _require()
     if clear_first:
         store_mod.clear_collection(emb)
@@ -64,6 +72,8 @@ def search(query: str, top_k: int | None = None, threshold: float | None = None)
     检索：返回 [{text, score, distance, source}, ...]
     top_k 默认 config.TOP_K。
     """
+    from rag import retrieve as retrieve_mod
+
     emb = _require()
     return retrieve_mod.search(emb, query, top_k=top_k, threshold=threshold)
 

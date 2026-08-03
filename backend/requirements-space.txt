@@ -1,0 +1,7 @@
+# Hugging Face Space / 轻量 Docker：不含本地 embedding 与 Chroma。
+# 重依赖会让 Space 构建 OOM/超时；RAG 在镜像里降级为「无检索、聊天仍可用」。
+fastapi
+uvicorn[standard]
+openai
+PyJWT
+bcrypt

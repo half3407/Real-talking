@@ -14,10 +14,6 @@ from __future__ import annotations
 
 import os
 
-import chromadb
-from chromadb.config import Settings
-from sentence_transformers import SentenceTransformer
-
 from rag import config
 
 
@@ -29,9 +25,23 @@ class Embedder:
       emb = Embedder()
       vec = emb.encode("晚上睡不着")
       # vec → [0.02, -0.11, ...] 长度由模型决定（该模型约 384 维）
+
+    chromadb / sentence-transformers 在 __init__ 时才 import，
+    便于 HF Space 轻量镜像不装这两包也能启动主站。
     """
 
     def __init__(self, model_name: str | None = None):
+        try:
+            import chromadb
+            from chromadb.config import Settings
+            from sentence_transformers import SentenceTransformer
+        except ImportError as e:
+            raise RuntimeError(
+                "RAG 依赖未安装（chromadb / sentence-transformers）。"
+                "本地完整功能请 pip install -r requirements.txt；"
+                "Space 轻量镜像可跳过 RAG。"
+            ) from e
+
         name = model_name or config.EMBEDDING_MODEL_NAME
         self._model = SentenceTransformer(name)
         self.model_name = name
