@@ -3,6 +3,12 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+.pytest_cache/
+.coverage
+htmlcov/
+report.html
+report.xml
+pytest-out.log
 
 # 环境变量(里面会放 key,绝不能提交!)
 .env
