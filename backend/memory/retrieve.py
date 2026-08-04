@@ -14,7 +14,9 @@ Memory 读路径：从 active 事实列表里选出本轮要进 system 的子集
        b) 再从剩余里随机抽 DIVERSITY_K 条（横向火花，不保证与 query 相似）
   3) 无 query 时：取列表前若干条 + 随机多样性（前端宜把较新的放前面）
 
-不落 Chroma 用户库：事实仍在浏览器；每次请求带 texts，现场 encode。
+不落 Chroma 用户库：事实仍由前端/ SQLite 持有条目；请求带 texts。
+>12 语义选取：query 每轮 encode 一次；事实向量走 memory.vectors 缓存
+（写入后首次用到时计算，之后命中缓存，避免每轮 encode 全表）。
 复用 RAG 的 Embedder（init_rag），与知识库同模型、不同用途。
 """
 
@@ -22,6 +24,8 @@ from __future__ import annotations
 
 import random
 from typing import Any
+
+from memory.vectors import get_or_encode_fact_vectors
 
 # —— 可调参数（学习期集中改这里）——
 # 不超过此数量：整表注入，最利于「乱入联想」
@@ -107,18 +111,20 @@ def select_memory_facts_for_prompt(
     selected: list[dict] = []
     used_ids: set[str] = set()
 
-    # —— 相关：有 query 时向量 Top-K ——
+    # —— 相关：有 query 时向量 Top-K（事实向量走缓存，只 encode query + 未命中条）——
     if q:
         try:
             from rag import init_rag
 
             emb = init_rag()
             q_vec = emb.encode(q)
-            texts = [f["text"] for f in facts]
-            f_vecs = emb.encode_batch(texts)
+            f_vecs, vec_meta = get_or_encode_fact_vectors(facts, emb)
+            debug["vec_cache"] = vec_meta
             scored = []
             for f, vec in zip(facts, f_vecs):
-                scored.append(( _cosine(q_vec, vec), f ))
+                if not vec:
+                    continue
+                scored.append((_cosine(q_vec, vec), f))
             scored.sort(key=lambda x: x[0], reverse=True)
             for score, f in scored[:RELATED_TOP_K]:
                 if len(selected) >= MAX_INJECT_TOTAL:

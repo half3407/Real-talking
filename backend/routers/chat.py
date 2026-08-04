@@ -75,7 +75,8 @@ def chat(req: ChatRequest):
     messages = [{"role": "system", "content": system_prompt}]
     messages += [m.model_dump() for m in req.messages]
 
-    stream, plain, rag_debug = run_chat_with_optional_tools(
+    # token 迭代器：无 tool 时首轮真流式；有 tool 时等 search 后再流式二轮
+    token_iter, rag_debug = run_chat_with_optional_tools(
         client, req.model, messages
     )
     rag_debug["persona_id"] = req.persona_id
@@ -84,16 +85,9 @@ def chat(req: ChatRequest):
 
     def generate():
         try:
-            if plain is not None:
-                if plain:
-                    yield plain
-                return
-            for chunk in stream:
-                if not chunk.choices:
-                    continue
-                delta = chunk.choices[0].delta.content
-                if delta:
-                    yield delta
+            for piece in token_iter:
+                if piece:
+                    yield piece
         except Exception as e:
             yield f"\n\n[出错了:{e}]"
 

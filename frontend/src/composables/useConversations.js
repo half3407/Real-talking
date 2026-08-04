@@ -109,7 +109,8 @@ export function useConversations() {
     const conv = conversations.value.find((c) => c.id === id)
     messages.value = conv ? conv.messages : []
     saveCurrentId()
-    hooks.resetSpeakCounts?.()
+    // 按该会话消息重算「本段用户话之后」的点卡次数（勿一律 reset）
+    hooks.syncSpeakCounts?.()
     hooks.clearRoundRagCache?.()
     hooks.onSwitch?.()
     return true

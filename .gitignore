@@ -34,4 +34,6 @@ backend/rag/chroma_data_v2/
 # 账号 SQLite（用户对话与记忆）
 backend/data/app.db
 backend/data/*.db
+backend/data/memory_vec_cache.json
+backend/data/memory_vec_cache.json.tmp
 backend/main.py.bak*

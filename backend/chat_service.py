@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import time
+from typing import Any, Iterator
 
 from openai import OpenAI
 
@@ -16,6 +19,17 @@ from rag import config as rag_config
 from schemas import ChatRequest
 from tools import CHAT_TOOLS, TOOL_NAME_SEARCH, run_search_knowledge
 from tools.rag_search import parse_tool_arguments
+
+# 设环境变量 RT_CHAT_TIMING=1 时打印分段耗时（排查「回复慢」用，不是 pytest）
+_CHAT_TIMING = os.environ.get("RT_CHAT_TIMING", "").strip() in ("1", "true", "yes")
+
+
+def _tlog(label: str, t0: float) -> float:
+    now = time.perf_counter()
+    if _CHAT_TIMING:
+        print(f"[chat_timing] {label}: {(now - t0) * 1000:.0f} ms", flush=True)
+    return now
+
 
 _RAG_QUERY_MAX_CHARS = 800
 _RAG_HIT_MAX_CHARS = 300
@@ -95,16 +109,8 @@ def assistant_message_dict(message) -> dict:
     return d
 
 
-def run_chat_with_optional_tools(
-    client: OpenAI,
-    model: str,
-    messages: list[dict],
-) -> tuple:
-    """
-    Function calling 一轮（最多调一次 search）。
-    返回 (final_stream_or_none, plain_text_or_none, rag_debug)
-    """
-    debug = {
+def _empty_debug() -> dict:
+    return {
         "skipped": True,
         "reason": "",
         "query": "",
@@ -116,86 +122,256 @@ def run_chat_with_optional_tools(
         "injected": False,
     }
 
+
+def _accumulate_tool_delta(tool_acc: dict[int, dict], tool_calls_delta) -> None:
+    for tc in tool_calls_delta:
+        idx = tc.index if getattr(tc, "index", None) is not None else 0
+        slot = tool_acc.setdefault(
+            idx, {"id": "", "name": "", "arguments": ""}
+        )
+        if tc.id:
+            slot["id"] = tc.id
+        fn = getattr(tc, "function", None)
+        if fn is not None:
+            if fn.name:
+                slot["name"] = (slot["name"] or "") + fn.name
+            if fn.arguments:
+                slot["arguments"] = (slot["arguments"] or "") + fn.arguments
+
+
+def _tool_calls_list(tool_acc: dict[int, dict]) -> list[dict]:
+    out = []
+    for idx in sorted(tool_acc.keys()):
+        slot = tool_acc[idx]
+        out.append(
+            {
+                "id": slot["id"] or f"call_{idx}",
+                "type": "function",
+                "function": {
+                    "name": slot["name"] or TOOL_NAME_SEARCH,
+                    "arguments": slot["arguments"] or "{}",
+                },
+            }
+        )
+    return out
+
+
+def _iter_stream_text(stream) -> Iterator[str]:
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        if delta and delta.content:
+            yield delta.content
+
+
+def run_chat_with_optional_tools(
+    client: OpenAI,
+    model: str,
+    messages: list[dict],
+) -> tuple[Iterator[str], dict]:
+    """
+    Function calling 一轮（最多 search）+ **正文真流式**。
+
+    返回 (token_iterator, rag_debug)：
+      - 无 tool：首轮 stream=True，边生成边 yield（恢复流式体感）
+      - 有 tool：收完首轮 tool_calls（不向用户吐字）→ 本地 search
+        → 第二轮 stream=True 再 yield
+
+    注意：HTTP 响应头在开流前固定，tool 路径的 hits 会在**开第二轮之前**写进 debug，
+    因此 headers 仍能带上 X-Rag-Debug.hits。
+    """
+    debug = _empty_debug()
+    t0 = time.perf_counter()
+    msgs = list(messages)
+
     try:
-        first = client.chat.completions.create(
+        first_stream = client.chat.completions.create(
             model=model,
-            messages=messages,
+            messages=msgs,
             tools=CHAT_TOOLS,
             tool_choice="auto",
             temperature=0.7,
-            stream=False,
+            stream=True,
         )
     except Exception as e:
         debug["mode"] = "tool_error"
         debug["reason"] = f"首次补全失败: {e}"
-        return None, f"\n\n[出错了:{e}]", debug
 
-    choice = first.choices[0].message
-    tool_calls = choice.tool_calls or []
+        def _err() -> Iterator[str]:
+            yield f"\n\n[出错了:{e}]"
 
-    if not tool_calls:
-        text = choice.content or ""
-        debug["skipped"] = True
-        debug["reason"] = "模型未调用 search_knowledge，直接以人格回复"
-        debug["mode"] = "no_tool"
-        return None, text, debug
+        return _err(), debug
 
-    messages.append(assistant_message_dict(choice))
-    collected_hits: list[dict] = []
-    used_query = ""
+    tool_acc: dict[int, dict] = {}
+    first_content: list[str] = []
+    stream_iter = iter(first_stream)
+    mode: str | None = None  # "content" | "tools"
 
-    for tc in tool_calls:
-        name = tc.function.name
-        args = parse_tool_arguments(tc.function.arguments)
-        if name == TOOL_NAME_SEARCH:
-            used_query = (args.get("query") or "").strip()
-            content, hits = run_search_knowledge(used_query)
-            collected_hits.extend(hits)
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": content,
-                }
-            )
-        else:
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": f"（未知工具 {name}，已忽略）",
-                }
-            )
-
-    debug["query"] = used_query
-    debug["hits"] = collected_hits
-    debug["hit_count"] = len(collected_hits)
-    debug["mode"] = "tool_call"
-    debug["skipped"] = len(collected_hits) == 0
-    debug["injected"] = len(collected_hits) > 0
-    debug["reason"] = (
-        f"模型调用了 search_knowledge(query={used_query!r})，"
-        f"命中 {len(collected_hits)} 条；将二次请求生成最终回复"
-    )
-
+    # 先读到能判定模式的 delta
     try:
-        stream = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=0.7,
-            stream=True,
-            tool_choice="none",
-        )
-        return stream, None, debug
-    except TypeError:
-        stream = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=0.7,
-            stream=True,
-        )
-        return stream, None, debug
+        for chunk in stream_iter:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if not delta:
+                continue
+            if delta.tool_calls:
+                mode = "tools"
+                _accumulate_tool_delta(tool_acc, delta.tool_calls)
+                continue
+            if delta.content:
+                if tool_acc:
+                    # 极少：已有 tool 仍带 content → 忽略正文
+                    continue
+                mode = "content"
+                first_content.append(delta.content)
+                break
     except Exception as e:
         debug["mode"] = "tool_error"
-        debug["reason"] = f"二次流式失败: {e}"
-        return None, f"\n\n[出错了:{e}]", debug
+        debug["reason"] = f"首轮流式读取失败: {e}"
+
+        def _err2() -> Iterator[str]:
+            yield f"\n\n[出错了:{e}]"
+
+        return _err2(), debug
+
+    # —— 纯正文：把已缓冲的字 + 后续 chunk 流式吐出 ——
+    if mode == "content" or (mode is None and not tool_acc and first_content):
+
+        def gen_content() -> Iterator[str]:
+            for p in first_content:
+                yield p
+            try:
+                for chunk in stream_iter:
+                    if not chunk.choices:
+                        continue
+                    d = chunk.choices[0].delta
+                    if d and d.tool_calls:
+                        # 异常路径：正文中途又 tool → 忽略 tool，继续若有 content
+                        continue
+                    if d and d.content:
+                        yield d.content
+            except Exception as e:
+                yield f"\n\n[出错了:{e}]"
+
+        debug["skipped"] = True
+        debug["mode"] = "no_tool"
+        debug["reason"] = "模型未调用 search_knowledge，直接以人格流式回复"
+        _tlog("path=no_tool true streaming", t0)
+        return gen_content(), debug
+
+    # —— tool 路径：先抽干首轮剩余 delta（补全 arguments）——
+    if mode == "tools" or tool_acc:
+        try:
+            for chunk in stream_iter:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta and delta.tool_calls:
+                    _accumulate_tool_delta(tool_acc, delta.tool_calls)
+        except Exception as e:
+            debug["mode"] = "tool_error"
+            debug["reason"] = f"收 tool_calls 失败: {e}"
+
+            def _err3() -> Iterator[str]:
+                yield f"\n\n[出错了:{e}]"
+
+            return _err3(), debug
+
+        t1 = _tlog("1st_stream tools-only complete", t0)
+        tool_list = _tool_calls_list(tool_acc)
+        msgs.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": tool_list,
+            }
+        )
+
+        collected_hits: list[dict] = []
+        used_query = ""
+        t_search0 = time.perf_counter()
+        for tc in tool_list:
+            name = tc["function"]["name"]
+            args = parse_tool_arguments(tc["function"]["arguments"])
+            if name == TOOL_NAME_SEARCH:
+                used_query = (args.get("query") or "").strip()
+                content, hits = run_search_knowledge(used_query)
+                collected_hits.extend(hits)
+                msgs.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": content,
+                    }
+                )
+            else:
+                msgs.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": f"（未知工具 {name}，已忽略）",
+                    }
+                )
+        t2 = _tlog("tool_search_local", t_search0)
+
+        debug["query"] = used_query
+        debug["hits"] = collected_hits
+        debug["hit_count"] = len(collected_hits)
+        debug["mode"] = "tool_call"
+        debug["skipped"] = len(collected_hits) == 0
+        debug["injected"] = len(collected_hits) > 0
+        debug["reason"] = (
+            f"模型调用了 search_knowledge(query={used_query!r})，"
+            f"命中 {len(collected_hits)} 条；二次流式生成回复"
+        )
+        debug["timing_ms"] = {
+            "first_tools_ms": round((t1 - t0) * 1000),
+            "search_ms": round((t2 - t_search0) * 1000),
+        }
+
+        try:
+            second = client.chat.completions.create(
+                model=model,
+                messages=msgs,
+                temperature=0.7,
+                stream=True,
+                tool_choice="none",
+            )
+        except TypeError:
+            second = client.chat.completions.create(
+                model=model,
+                messages=msgs,
+                temperature=0.7,
+                stream=True,
+            )
+        except Exception as e:
+            debug["mode"] = "tool_error"
+            debug["reason"] = f"二次流式失败: {e}"
+
+            def _err4() -> Iterator[str]:
+                yield f"\n\n[出错了:{e}]"
+
+            return _err4(), debug
+
+        _tlog("2nd_stream opened", t0)
+
+        def gen_after_tools() -> Iterator[str]:
+            try:
+                yield from _iter_stream_text(second)
+            except Exception as e:
+                yield f"\n\n[出错了:{e}]"
+
+        return gen_after_tools(), debug
+
+    # 空输出
+    debug["mode"] = "no_tool"
+    debug["reason"] = "模型无正文也无 tool_calls"
+    debug["skipped"] = True
+
+    def _empty() -> Iterator[str]:
+        if False:
+            yield ""
+
+    return _empty(), debug

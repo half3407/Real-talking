@@ -271,6 +271,7 @@ async function afterLoginSuccess(userFromAuth) {
     console.warn('[auth] 拉取云端数据失败', e)
     alert('登录成功，但拉取云端数据失败：' + (e.message || e))
   }
+  syncSpeakCountsFromMessages()
   if (hasLocalGuestData()) {
     importPromptOpen.value = true
   }
@@ -291,6 +292,7 @@ function onLogout() {
   lastRequestedId.value = null
   clearRoundRagCache()
   lastRagDebug.value = null
+  syncSpeakCountsFromMessages()
 }
 
 async function onSaveProfile() {
@@ -303,6 +305,7 @@ async function onImportLocal(mode) {
     const list = await apiConvRepo.listFull()
     hydrateFromCloudList(list)
     memHydrateCloud(await apiMemRepo.loadAll())
+    syncSpeakCountsFromMessages()
     alert(mode === 'replace' ? '已用本机数据覆盖云端' : '已合并本机数据到账号')
   } catch (e) {
     alert('导入失败：' + (e.message || e))
@@ -333,7 +336,8 @@ function closeFloatPanels() {
 
 // 人格:页面加载时从后端拉列表。点击卡片 = 请这位发言(不再多选排队)
 const personas = ref([])           // [{ id, name, emoji, desc }]
-// 自「上一条用户消息」以来,各人格被点名次数;>1 时追加「继续深入」指令
+// 自「上一条用户消息」以来，各人格被点名次数；>1 时追加「继续深入」指令。
+// 按当前对话框 messages 推导（不另存后端）：刷新/切会话可恢复；用户新 Enter 后从 0 计。
 const speakCountSinceUser = ref({})  // { gentle: 2, rational: 1 }
 const lastRequestedId = ref(null)    // 最近请过谁,卡片高亮用
 
@@ -351,6 +355,27 @@ function personaMeta(id) {
 }
 function personaIntro(id) {
   return (LOCAL_OPENERS[id] && LOCAL_OPENERS[id].intro) || ''
+}
+
+/** 从当前 messages 重算角标：只统计「最后一条 user 之后」的 assistant（按 persona.id） */
+function syncSpeakCountsFromMessages() {
+  const msgs = messages.value || []
+  let lastUser = -1
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].role === 'user') {
+      lastUser = i
+      break
+    }
+  }
+  const counts = {}
+  if (lastUser >= 0) {
+    for (let i = lastUser + 1; i < msgs.length; i++) {
+      const m = msgs[i]
+      const pid = m.role === 'assistant' && m.persona && m.persona.id
+      if (pid) counts[pid] = (counts[pid] || 0) + 1
+    }
+  }
+  speakCountSinceUser.value = counts
 }
 
 function resetSpeakCounts() {
@@ -472,7 +497,7 @@ function pickLocalOpener(personaId) {
 }
 
 
-// —— 会话操作包装（切换时清 RAG / 深入计数）——
+// —— 会话操作包装：切对话时按该会话 messages 恢复点卡次数；新用户话才清零 ——
 function newConversation() {
   _newConversation({
     resetSpeakCounts,
@@ -481,6 +506,7 @@ function newConversation() {
       stick.value = true
       lastRequestedId.value = null
       lastRagDebug.value = null
+      syncSpeakCountsFromMessages()
     },
   })
 }
@@ -488,7 +514,8 @@ function newConversation() {
 function switchConversation(id) {
   if (loading.value) return
   const ok = _switchConversation(id, {
-    resetSpeakCounts,
+    // 不要 reset：每个对话框单独从消息历史重算
+    syncSpeakCounts: syncSpeakCountsFromMessages,
     clearRoundRagCache,
     onSwitch: () => {
       stick.value = true
@@ -504,6 +531,8 @@ function deleteConversation(id) {
   _deleteConversation(id, {
     onSwitch: () => {
       stick.value = true
+      lastRequestedId.value = null
+      syncSpeakCountsFromMessages()
       scrollToBottom()
     },
   })
@@ -702,13 +731,14 @@ function onKeydown(e) {
   send()
 }
 
-// 只把用户话写进对话(像日记),不调用大模型;并重置各人格的「继续深入」计数
+// 只把用户话写进对话(像日记),不调用大模型;新用户输出后点卡次数从 0 再计
 async function send() {
   const text = input.value.trim()
   if (!text || loading.value) return
 
   messages.value.push({ role: 'user', content: text })
   input.value = ''
+  // 设计：有新的用户消息才重置（本段重新开始）
   resetSpeakCounts()
   // 用户有新倾诉 → 本轮旧 hits 作废，等下次点卡重新检索
   clearRoundRagCache()
@@ -731,6 +761,7 @@ async function requestPersona(personaId) {
   if (!hasUserMessage) {
     const content = pickLocalOpener(personaId)
     messages.value.push({ role: 'assistant', content, persona })
+    syncSpeakCountsFromMessages()
     stick.value = true
     await scrollToBottom()
     saveConversation()
@@ -740,8 +771,8 @@ async function requestPersona(personaId) {
   if (!apiKey.value) { alert('请先在上方填入你的 API key'); return }
   if (!model.value) { alert('请填写模型名'); return }
 
+  // 本段（最后一条 user 之后）已请该人格次数 + 1 → 继续深入指令
   const n = (speakCountSinceUser.value[personaId] || 0) + 1
-  speakCountSinceUser.value = { ...speakCountSinceUser.value, [personaId]: n }
 
   // rag_query 须在 push 空 assistant 之前推导
   const ragQuery = userTextSinceLastAssistant()
@@ -750,6 +781,8 @@ async function requestPersona(personaId) {
 
   const payload = buildPersonaPayload(persona, n)
   messages.value.push({ role: 'assistant', content: '', persona })
+  // 角标按 messages 重算，刷新/切会话可恢复
+  syncSpeakCountsFromMessages()
   const idx = messages.value.length - 1
   loading.value = true
   stick.value = true
@@ -781,6 +814,8 @@ onMounted(async () => {
       console.warn('[auth] 恢复会话失败', e)
     }
   }
+  // 刷新后按当前对话框消息恢复点卡角标
+  syncSpeakCountsFromMessages()
   await scrollToBottom()
   try {
     personas.value = await apiGetJson('/api/personas')
