@@ -342,16 +342,17 @@ const speakCountSinceUser = ref({})  // { gentle: 2, rational: 1 }
 const lastRequestedId = ref(null)    // 最近请过谁,卡片高亮用
 
 // 卡片上展示的补充信息(不进 prompt;自我介绍见 LOCAL_OPENERS.intro)
+// tags：关键词分行展示，每项前加 ·
 const PERSONA_META = {
-  gentle:    { title: '糕点店少女', blurb: '共情 · 不评判' },
-  rational:  { title: '心理动力学医生', blurb: '结构 · 微小处方' },
-  detective: { title: '叙事质检', blurb: '细节 · 矛盾 · 真相' },
-  profit:    { title: '资源顾问', blurb: '时间 · 精力 · 选项' },
-  qiang:     { title: '过来人', blurb: '大白话 · 先损后帮' },
-  goutou:    { title: '恋爱关系参谋', blurb: '事实 · 建议 · 停止条件' },
+  gentle:    { title: '糕点店少女', tags: ['共情', '不评判'] },
+  rational:  { title: '心理动力学医生', tags: ['结构', '微小处方'] },
+  detective: { title: '叙事质检', tags: ['细节', '矛盾', '真相'] },
+  profit:    { title: '资源顾问', tags: ['时间', '精力', '选项'] },
+  qiang:     { title: '过来人', tags: ['大白话', '先损后帮'] },
+  goutou:    { title: '恋爱关系参谋', tags: ['事实', '建议', '停止条件'] },
 }
 function personaMeta(id) {
-  return PERSONA_META[id] || { title: '好友', blurb: '' }
+  return PERSONA_META[id] || { title: '好友', tags: [] }
 }
 function personaIntro(id) {
   return (LOCAL_OPENERS[id] && LOCAL_OPENERS[id].intro) || ''
@@ -918,9 +919,6 @@ onMounted(async () => {
       </header>
 
       <div class="persona-bar">
-        <p class="hint" title="先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录">
-          先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录
-        </p>
         <div class="personas">
           <button v-for="p in personas" :key="p.id" type="button"
                   :class="['persona-card', { active: lastRequestedId === p.id, talking: isTalking(p.id) }]"
@@ -936,18 +934,23 @@ onMounted(async () => {
             <div class="card-portrait">
               <img class="persona-art" :class="{ 'is-photo': portraitIsPhoto(p.id) }"
                    :src="portraitUrl(p.id, 'card')" :alt="p.name"
-                   width="52" height="52" draggable="false"
+                   width="64" height="64" draggable="false"
                    @error="onPortraitError" />
             </div>
             <div class="card-meta">
               <div class="p-name">{{ p.name }}</div>
-              <div class="p-tags">{{ personaMeta(p.id).blurb }}</div>
+              <div class="p-tags">
+                <span v-for="(tag, ti) in personaMeta(p.id).tags" :key="ti" class="p-tag">· {{ tag }}</span>
+              </div>
             </div>
             <div class="card-expand" aria-hidden="true">
               <p class="p-intro">{{ personaIntro(p.id) }}</p>
             </div>
           </button>
         </div>
+        <p class="hint" title="先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录">
+          先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录
+        </p>
       </div>
 
       <div class="chat" ref="chatBox" @scroll="onScroll">
@@ -1985,21 +1988,22 @@ body { background: #c8b89a; }
 .rag-score.score-lo { color: #a05040; }
 .rag-hit-text { flex: 1; line-height: 1.4; word-break: break-word; }
 
-/* ---- 提示 + 人格卡同一行 ---- */
+/* ---- 人格卡 + 提示同一行（左卡片 / 右提示）---- */
 .persona-bar {
   display: flex;
   align-items: stretch;
-  gap: 10px;
+  gap: 10px;                 /* 卡片区与提示的间距 */
   margin-bottom: 8px;
   min-height: 0;
   overflow: visible;
   position: relative;
   z-index: 3;
 }
+/* 提示文案：右侧次要区。自己调：flex 占比 / min-width / max-width */
 .hint {
-  flex: 0 1 42%;
-  min-width: 220px;
-  max-width: 400px;
+  flex: 0 1 30%;             /* 增长|收缩|基准占比 —— 想宽就加大第三个值 */
+  min-width: 150px;          /* 最窄能压到多小 */
+  max-width: 280px;          /* 最宽上限；不设上限可删掉这行 */
   margin: 0;
   padding: 8px 12px;
   font-size: 13px;
@@ -2014,13 +2018,13 @@ body { background: #c8b89a; }
   overflow: hidden;
 }
 
-/* 人格卡：左大头像 + 右侧名/关键字；长简介悬停展开 */
+/* 人格卡列表：左侧主区。自己调：flex 占比 */
 .personas {
-  flex: 1 1 66%;
+  flex: 1 1 72%;             /* 占剩余宽度；改 72% 可调与提示的比例 */
   display: flex;
   flex-wrap: nowrap;
   align-items: stretch;
-  gap: 5px;
+  gap: 5px;                  /* 卡片之间的间距 */
   min-width: 0;
   overflow: visible;
   padding: 1px 0;
@@ -2030,11 +2034,13 @@ body { background: #c8b89a; }
   flex: 1 1 0;
   display: flex;
   flex-direction: row;
-  align-items: center;
-  gap: 6px;
+  /* 头像拉满卡片高度；文字区顶对齐保证跨卡名字同一线 */
+  align-items: stretch;
+  gap: 0;
   text-align: left;
   min-width: 0;
-  padding: 5px 7px 5px 5px;
+  /* 左/上下无内边距，立绘贴边更满；右侧给文字留空 */
+  padding: 0 8px 0 0;
   border: 2px solid var(--line);
   border-radius: 6px;
   background: linear-gradient(180deg, #fffdf6 0%, var(--tint, var(--panel-2)) 100%);
@@ -2042,6 +2048,7 @@ body { background: #c8b89a; }
   font: inherit;
   color: var(--ink);
   box-shadow: 1px 1px 0 rgba(58, 46, 34, 0.08);
+  /* 勿 overflow:hidden，否则裁掉悬停简介 / 角标 */
   transition:
     transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1),
@@ -2069,21 +2076,34 @@ body { background: #c8b89a; }
   display: flex; align-items: center; justify-content: center; z-index: 2;
 }
 .card-portrait {
-  flex: 0 0 auto;
-  padding: 2px;
+  flex: 0 0 64px;            /* 立绘列宽；想再满可改 68～72 */
+  width: 64px;
+  min-height: 64px;
+  padding: 0;
+  margin: 0;
   background: #2a2018;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px #8a7050;
-  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  /* 贴合卡片左侧圆角（卡片 radius 6 − border 约 2） */
+  border-radius: 4px 0 0 4px;
+  /* 右侧细线分隔文字区 */
+  box-shadow: inset -1px 0 0 #8a7050;
+  overflow: hidden;
+  align-self: stretch;
+  transition: filter 0.2s ease;
 }
 .persona-card:hover:not(:disabled) .card-portrait,
 .persona-card:focus-visible:not(:disabled) .card-portrait {
-  transform: scale(1.04);
+  filter: brightness(1.05);
 }
 .persona-art {
-  width: 52px; height: 52px; display: block; border-radius: 2px;
-  object-fit: cover; object-position: top center;
-  image-rendering: pixelated; image-rendering: crisp-edges;
+  width: 100%;
+  height: 100%;
+  min-height: 64px;
+  display: block;
+  border-radius: 0;
+  object-fit: cover;
+  object-position: top center;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
   background: #e8dcc0;
 }
 .persona-art.is-photo {
@@ -2095,27 +2115,49 @@ body { background: #c8b89a; }
   min-width: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 2px;
   text-align: left;
+  padding: 6px 0 6px 8px;
 }
 .p-name {
-  font-size: 12px; font-weight: 800; letter-spacing: .01em;
-  color: var(--wood-dark); text-align: left; line-height: 1.2;
+  flex: 0 0 auto;
+  height: 16px;              /* 固定行高 → 跨卡名字同一水平线 */
+  font-size: 12.5px;         /* 略小于 14，默认缩放下 Dr.Vito 等可完整显示 */
+  font-weight: 800;
+  letter-spacing: .01em;
+  color: var(--wood-dark);
+  text-align: left;
+  line-height: 16px;
   max-width: 100%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .p-tags {
-  font-size: 10px; color: var(--muted); font-weight: 600;
-  text-align: left; line-height: 1.25;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0;
   max-width: 100%;
-  /* 关键字可折两行，避免被挤没 */
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  text-align: left;
+  /* 按最多 3 个关键词预留高度，2 个的卡片不塌陷、不顶偏 */
+  height: 39px;              /* 3 × 13px */
   overflow: hidden;
-  white-space: normal;
-  word-break: break-word;
+}
+.p-tag {
+  display: block;
+  flex: 0 0 auto;
+  height: 13px;
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: 600;
+  line-height: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 /* 长简介：悬停浮层 */
 .card-expand {
@@ -2234,25 +2276,31 @@ body { background: #c8b89a; }
   }
 }
 @media (max-width: 1200px) {
-  .hint { flex: 0 1 30%; min-width: 150px; font-size: 12px; padding: 7px 10px; }
-  .persona-art { width: 46px; height: 46px; }
-  .p-name { font-size: 11px; }
-  .p-tags { font-size: 9.5px; }
+  /* 中屏：提示再窄一点 */
+  .hint { flex: 0 1 24%; min-width: 140px; max-width: 220px; font-size: 12px; padding: 7px 10px; }
+  .personas { flex: 1 1 76%; }
+  .card-portrait { flex-basis: 56px; width: 56px; }
+  .persona-art { min-height: 56px; }
+  .p-name { font-size: 12px; height: 15px; line-height: 15px; }
+  .p-tag { font-size: 9.5px; height: 12px; line-height: 12px; }
+  .p-tags { height: 36px; }   /* 3 × 12px */
 }
 @media (max-width: 900px) {
   .sidebar { display: none; }
   .persona-bar {
-    flex-direction: column;
+    flex-direction: column;  /* 窄屏上下排：卡片在上、提示在下（跟 DOM 顺序一致） */
     align-items: stretch;
     gap: 6px;
   }
   .hint {
     flex: none;
+    min-width: 0;
     max-width: none;
     font-size: 12.5px;
   }
-  .personas { flex-wrap: wrap; }
+  .personas { flex-wrap: wrap; flex: none; }
   .persona-card { flex: 1 1 calc(50% - 5px); min-width: 140px; }
-  .persona-art { width: 48px; height: 48px; }
+  .card-portrait { flex-basis: 60px; width: 60px; }
+  .persona-art { min-height: 60px; }
 }
 </style>
