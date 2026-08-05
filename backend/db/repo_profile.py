@@ -8,7 +8,7 @@ import time
 from db.session import get_connection
 
 AVATAR_MIN = 1
-AVATAR_MAX = 30
+AVATAR_MAX = 50
 DISPLAY_NAME_MAX = 24
 
 

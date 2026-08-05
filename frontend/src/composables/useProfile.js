@@ -1,5 +1,5 @@
 /**
- * 用户形象：显示名 + 预设像素头像（1～30）。
+ * 用户形象：显示名 + 预设像素头像（1～50）。
  * 游客：localStorage；登录：/api/me/profile
  */
 
@@ -8,7 +8,7 @@ import { LS, lsGetRaw, lsSetRaw } from '../api/localStore.js'
 import { apiGetJson, apiPutJson } from '../api/client.js'
 
 const AVATAR_MIN = 1
-const AVATAR_MAX = 30
+const AVATAR_MAX = 50
 const NAME_MAX = 24
 
 /** @type {import('vue').Ref<Array<{id:number,file:string,name:string}>>} */
