@@ -372,6 +372,8 @@ function syncSpeakCountsFromMessages() {
   if (lastUser >= 0) {
     for (let i = lastUser + 1; i < msgs.length; i++) {
       const m = msgs[i]
+      // localOnly：空 key / 错 key 等人设提示，不计入「继续深入」角标
+      if (m.localOnly) continue
       const pid = m.role === 'assistant' && m.persona && m.persona.id
       if (pid) counts[pid] = (counts[pid] || 0) + 1
     }
@@ -495,6 +497,138 @@ function pickLocalOpener(personaId) {
   }
   // 气泡里只发邀请语，避免每次重复自我介绍（intro 留给以后 UI）
   return pack.lines[Math.floor(Math.random() * pack.lines.length)]
+}
+
+// 空 key / 错 key：不弹窗，用人设口吻随机一句（与本地开场同模式；不调模型）
+const KEY_ISSUE_LINES = {
+  empty: {
+    gentle: [
+      '诶……上面的 API key 好像还空着哦。小暖这边连不上云端呢，填好钥匙再点我一次好不好？',
+      '小暖想回你，可是钥匙格子还是空的。填上 DeepSeek 的 key（只存在你本机），再点小暖呀。',
+      '嗯……没有 key 的话，小暖只能在门口张望，进不去模型那边。先填一下再叫我哦。',
+      '别急，先把页面上方的 API key 填上。填好再点我，小暖就能认真听你说话啦。',
+      '钥匙还没放进来呢。不着急，填完再点卡片，小暖在这儿等你。',
+    ],
+    rational: [
+      '无法建立模型会话：API key 为空。请在上方输入框填写后，再点本卡。',
+      '缺少鉴权凭据。把 DeepSeek API key 填入页面顶部（仅存本机），然后重新点我。',
+      '材料我可以看，但没有 key 就没有推理通道。先补 key，再点卡片。',
+      '当前配置不完整：api_key 未设置。这不是分析问题，是接入问题。',
+      '……先把钥匙放好。空 key 时我不会假装已经连上模型。',
+    ],
+    detective: [
+      '咳，案卷齐了钥匙没齐。上方 API key 空着，本探长连线都拨不出去。',
+      '缺证物：API key。填上再点我，否则只能干瞪眼，拆不了你的叙事。',
+      '注意这个细节——密钥栏是空的。先补齐，再叫本探长出马。',
+      '线索在你日记里，通道在 key 里。key 空着，这边结案无能。',
+      '别急着讲案情：先把 DeepSeek 的 key 填进上面那格，再点这张卡。',
+    ],
+    profit: [
+      '通道未报价：API key 为空。先填 key，再买这页分析。',
+      '空凭据 = 零吞吐量。上方填入 API key 后重试本卡。',
+      '资源位还在，模型链路断着。key 是启动成本，先付这一格。',
+      '配置缺项：api_key。补齐再点，否则没有输出仓位可分配。',
+      '简报可以写，推理要 key。填好顶部密钥，再点 Mercer。',
+    ],
+    qiang: [
+      '哟，钥匙呢？上面 API key 空着让哥对着空气输出啊？先填上再点。',
+      '没 key 哥也叫不来云端那帮子。把 DeepSeek 钥匙填好，再戳哥这张脸。',
+      '先办事：页面顶上那格填 key。填完再点，哥才开聊，别整虚的。',
+      '空着密钥栏点我？成心的吧。填上再来，哥等着损你——顺便给实招。',
+      '听哥一句：先把 API key 填了。本机存着不外传，填完再点强哥。',
+    ],
+    goutou: [
+      '参谋在，但线路没通：上方 API key 还是空的。填好再点我，我们再拆局面。',
+      '先别急着要招。密钥空着我调不动模型——补上 DeepSeek key，再点军师。',
+      '材料你写了，通道你还没开。页面顶部填 key（只存本机），然后重点这张卡。',
+      '空 key = 我只能干站着。先完成接入这一步，再谈怎么回消息、要不要止损。',
+      '安全提醒：key 只在你浏览器。现在缺的是「填上它」，不是关系策略。',
+    ],
+  },
+  bad: {
+    gentle: [
+      '呜……小暖连上去了，可是钥匙好像不对，被云端婉拒了。检查一下 API key 是不是填错、过期了呀？',
+      '模型那边说「认不出这把钥匙」。你看看上面的 key 复制完整了没，改好再点小暖一次哦。',
+      '不是你的话有问题啦——是鉴权没过。换一份有效的 DeepSeek key，小暖就能回来听你说。',
+      '连线失败：key 无效。别难过，改对密钥再点我，日记还在，小暖也在。',
+      '嗯，通道被拦住了。多半是 API key 写错了。填对再叫我，好不好？',
+    ],
+    rational: [
+      '上游拒绝会话：API key 无效或无权。请核对顶部密钥后重试，无需重写日记。',
+      '鉴权失败（常见 401）。更正 DeepSeek API key，再点本卡即可继续分析。',
+      '不是你的材料不够，是凭据不被接受。修正 key，结构分析才能继续。',
+      '模型接口返回认证错误。检查 key 是否完整、是否仍有效，然后重新点我。',
+      '……接入被拒。先处理 key，再谈防御与模式。',
+    ],
+    detective: [
+      '哼，线拨通了，对面说钥匙不对。401 那种。检查 API key，别让假钥匙浪费时间。',
+      '案情还在，通道被拒。重点怀疑：key 复制漏字、用了旧 key、或权限不够。',
+      '鉴权破绽比叙事破绽还好查——把上面的 key 核对一遍，再点本探长。',
+      '对方不认这串密钥。换有效 key 再呼叫，材料不用重写。',
+      '注意：失败点在钥匙，不在你写的经过。修好 key，我们继续找缝。',
+    ],
+    profit: [
+      '上游拒单：API key 无效。修正密钥后重试，沉没成本仅此一次点击。',
+      '鉴权失败 = 零产出。核对 DeepSeek key（完整、未吊销），再点本卡。',
+      '链路通到网关被拦。优先修复凭据，再谈选项表；日记资产仍在。',
+      '401/认证错误。配置项 api_key 有误，不是你的决策框架有问题。',
+      '先把错误 key 换掉。通了再报价，否则分析仓位开不出来。',
+    ],
+    qiang: [
+      '啧，钥匙不对，对面不让进。把上面 API key 好好核对一遍，别多空格少半截。',
+      '不是哥不想说，是云端把错误 key 拦外面了。换成能用的再点我。',
+      '鉴权失败懂不？就是密码错了。改对 DeepSeek 钥匙，日记还在，哥也还在。',
+      '连不上别慌，多半 key 填飘了。修好再戳，哥接着给你唠实在的。',
+      '哟，这串 key 不被认。检查复制粘贴，搞掂再叫强哥。',
+    ],
+    goutou: [
+      '线路到了门口被拒：API key 无效。先修钥匙，关系策略可以稍后再拆。',
+      '不是局面无解，是鉴权没过。核对顶部 DeepSeek key，改对再点军师。',
+      '上游 401/认证失败。材料保留；你只需要换一把有效 key，再点这张卡。',
+      '参谋没法隔空指挥模型。key 错了就换，换完我们继续谈下一步和边界。',
+      '优先动作：修正 API key。其它招数等通道恢复后再给，避免空谈。',
+    ],
+  },
+}
+
+const KEY_ISSUE_FALLBACK = {
+  empty: '请先在上方填入 API key（只存在本机），再点卡片。',
+  bad: 'API key 无效或无权访问，请检查后重试。',
+}
+
+function pickKeyIssueLine(personaId, kind) {
+  const pack = KEY_ISSUE_LINES[kind] && KEY_ISSUE_LINES[kind][personaId]
+  if (!pack || !pack.length) {
+    return KEY_ISSUE_FALLBACK[kind] || KEY_ISSUE_FALLBACK.bad
+  }
+  return pack[Math.floor(Math.random() * pack.length)]
+}
+
+/** 从流正文 / 错误信息判断是否像 API key 鉴权失败 */
+function isLikelyApiKeyError(text) {
+  const t = String(text || '').toLowerCase()
+  if (!t.trim()) return false
+  return (
+    /error code:\s*401/.test(t) ||
+    /\b401\b/.test(t) ||
+    /authentication/.test(t) ||
+    /unauthorized/.test(t) ||
+    /invalid.*api.?key/.test(t) ||
+    /incorrect.*api.?key/.test(t) ||
+    /api[_ ]?key.*(invalid|incorrect|wrong|fail)/.test(t) ||
+    /(invalid|incorrect|wrong|fail).*api[_ ]?key/.test(t) ||
+    /鉴权/.test(t) ||
+    /密钥.*(无效|错误|失败)/.test(t) ||
+    /authentication.?fail/i.test(String(text || ''))
+  )
+}
+
+/** 将某条 assistant 气泡换成 key 问题人设句，且不计入深入角标 */
+function applyKeyIssueToMessage(idx, personaId, kind) {
+  if (idx < 0 || idx >= messages.value.length) return
+  messages.value[idx].content = pickKeyIssueLine(personaId, kind)
+  messages.value[idx].localOnly = true
+  syncSpeakCountsFromMessages()
 }
 
 
@@ -631,21 +765,26 @@ function presentIdsFor(personaId) {
 }
 
 function buildTranscript() {
-  return messages.value.map(m => {
-    const who = m.role === 'user' ? '用户' : (m.persona ? m.persona.name : 'AI')
-    return `【${who}】${m.content}`
-  }).join('\n')
+  return messages.value
+    // localOnly：本地开场 / 空·错 key 人设句 → 不进圆桌剧本、不进模型
+    .filter(m => !m.localOnly)
+    .map(m => {
+      const who = m.role === 'user' ? '用户' : (m.persona ? m.persona.name : 'AI')
+      return `【${who}】${m.content}`
+    })
+    .join('\n')
 }
 
 /**
- * RAG 检索用 query：最后一条 assistant 之后的所有 user 原文，用换行拼接。
+ * RAG 检索用 query：最后一条「真·assistant」之后的所有 user 原文，用换行拼接。
+ * localOnly（空/错 key 人设提示）不挡「本段用户新话」。
  * 无新用户话时返回空（后端跳过检索）。须在 push 空 assistant 之前调用。
  */
 function userTextSinceLastAssistant() {
   const list = messages.value
   let lastAsst = -1
   for (let i = 0; i < list.length; i++) {
-    if (list[i].role === 'assistant') lastAsst = i
+    if (list[i].role === 'assistant' && !list[i].localOnly) lastAsst = i
   }
   const parts = []
   for (let i = lastAsst + 1; i < list.length; i++) {
@@ -699,7 +838,16 @@ async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
         user_display_name: displayName.value || '',
       },
     })
-    if (!res.ok) throw new Error('后端返回 ' + res.status)
+    // 若将来后端对鉴权返回 401/403，也走人设句，不弹窗、不贴原始状态码
+    if (!res.ok) {
+      const errHint = `后端返回 ${res.status}`
+      if (res.status === 401 || res.status === 403 || isLikelyApiKeyError(errHint)) {
+        applyKeyIssueToMessage(idx, personaId, 'bad')
+      } else {
+        messages.value[idx].content += `\n[请求失败:${errHint}]`
+      }
+      return
+    }
 
     parseRagDebugHeader(res, hadNewUserText)
 
@@ -711,8 +859,19 @@ async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
       messages.value[idx].content += decoder.decode(value, { stream: true })
       if (stick.value) await scrollToBottom()
     }
+
+    // 错 key 等：后端常仍 200，把 [出错了:401/Authentication…] 写在流里 → 整段换成人设句
+    const body = messages.value[idx].content || ''
+    if (isLikelyApiKeyError(body)) {
+      applyKeyIssueToMessage(idx, personaId, 'bad')
+    }
   } catch (e) {
-    messages.value[idx].content += `\n[请求失败:${e.message}]`
+    const msg = e && e.message ? e.message : String(e)
+    if (isLikelyApiKeyError(msg)) {
+      applyKeyIssueToMessage(idx, personaId, 'bad')
+    } else {
+      messages.value[idx].content += `\n[请求失败:${msg}]`
+    }
   }
 }
 
@@ -758,10 +917,11 @@ async function requestPersona(personaId) {
   lastRequestedId.value = personaId
 
   // —— 用户还没写过字:绝不调 DeepSeek,随机本地开场(可反复点换一条) ——
+  // localOnly：只展示，不进 buildTranscript / 不进模型前文，也不计入深入角标
   const hasUserMessage = messages.value.some(m => m.role === 'user')
   if (!hasUserMessage) {
     const content = pickLocalOpener(personaId)
-    messages.value.push({ role: 'assistant', content, persona })
+    messages.value.push({ role: 'assistant', content, persona, localOnly: true })
     syncSpeakCountsFromMessages()
     stick.value = true
     await scrollToBottom()
@@ -769,7 +929,20 @@ async function requestPersona(personaId) {
     return
   }
 
-  if (!apiKey.value) { alert('请先在上方填入你的 API key'); return }
+  // 空 key：不弹窗、不调模型，人设随机一句（localOnly 不计入深入角标）
+  if (!String(apiKey.value || '').trim()) {
+    messages.value.push({
+      role: 'assistant',
+      content: pickKeyIssueLine(personaId, 'empty'),
+      persona,
+      localOnly: true,
+    })
+    syncSpeakCountsFromMessages()
+    stick.value = true
+    await scrollToBottom()
+    saveConversation()
+    return
+  }
   if (!model.value) { alert('请填写模型名'); return }
 
   // 本段（最后一条 user 之后）已请该人格次数 + 1 → 继续深入指令
@@ -791,7 +964,10 @@ async function requestPersona(personaId) {
 
   try {
     await streamOnePersona(payload, personaId, idx, ragQuery)
-    messages.value[idx].content = messages.value[idx].content.replace(/^\s*【[^】]*】\s*/, '')
+    // 错 key 等人设提示不要剥前缀；正常回复仍去掉偶发【名字】
+    if (!messages.value[idx].localOnly) {
+      messages.value[idx].content = messages.value[idx].content.replace(/^\s*【[^】]*】\s*/, '')
+    }
     saveConversation()
   } finally {
     loading.value = false
@@ -1752,7 +1928,7 @@ body { background: #c8b89a; }
   margin-bottom: 4px;
 }
 .row.user .who.user-who .who-name {
-  font-weight: 700; font-size: 12px; color: var(--wood-dark);
+  font-weight: 700; font-size: 12px; color: #ffffff;  /* 用户气泡上：可改成 #f4e8c8 / #fff8e8 等 */
 }
 
 @keyframes mem-pulse {

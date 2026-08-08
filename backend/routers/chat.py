@@ -89,6 +89,7 @@ def chat(req: ChatRequest):
                 if piece:
                     yield piece
         except Exception as e:
+            # 先固化字符串：避免 except 结束后 e 被清掉导致闭包二次报错
             yield f"\n\n[出错了:{e}]"
 
     return StreamingResponse(

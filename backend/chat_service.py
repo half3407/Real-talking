@@ -195,11 +195,12 @@ def run_chat_with_optional_tools(
             stream=True,
         )
     except Exception as e:
+        err_msg = str(e)
         debug["mode"] = "tool_error"
-        debug["reason"] = f"首次补全失败: {e}"
+        debug["reason"] = f"首次补全失败: {err_msg}"
 
         def _err() -> Iterator[str]:
-            yield f"\n\n[出错了:{e}]"
+            yield f"\n\n[出错了:{err_msg}]"
 
         return _err(), debug
 
@@ -228,11 +229,12 @@ def run_chat_with_optional_tools(
                 first_content.append(delta.content)
                 break
     except Exception as e:
+        err_msg = str(e)
         debug["mode"] = "tool_error"
-        debug["reason"] = f"首轮流式读取失败: {e}"
+        debug["reason"] = f"首轮流式读取失败: {err_msg}"
 
         def _err2() -> Iterator[str]:
-            yield f"\n\n[出错了:{e}]"
+            yield f"\n\n[出错了:{err_msg}]"
 
         return _err2(), debug
 
@@ -271,11 +273,12 @@ def run_chat_with_optional_tools(
                 if delta and delta.tool_calls:
                     _accumulate_tool_delta(tool_acc, delta.tool_calls)
         except Exception as e:
+            err_msg = str(e)
             debug["mode"] = "tool_error"
-            debug["reason"] = f"收 tool_calls 失败: {e}"
+            debug["reason"] = f"收 tool_calls 失败: {err_msg}"
 
             def _err3() -> Iterator[str]:
-                yield f"\n\n[出错了:{e}]"
+                yield f"\n\n[出错了:{err_msg}]"
 
             return _err3(), debug
 
@@ -347,11 +350,12 @@ def run_chat_with_optional_tools(
                 stream=True,
             )
         except Exception as e:
+            err_msg = str(e)
             debug["mode"] = "tool_error"
-            debug["reason"] = f"二次流式失败: {e}"
+            debug["reason"] = f"二次流式失败: {err_msg}"
 
             def _err4() -> Iterator[str]:
-                yield f"\n\n[出错了:{e}]"
+                yield f"\n\n[出错了:{err_msg}]"
 
             return _err4(), debug
 
