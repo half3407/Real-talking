@@ -42,6 +42,27 @@ def test_skills_for_gentle_empty():
     assert skills_for_persona("unknown_persona") == ""
 
 
+def test_skills_for_persona_empty_list_mounts_none():
+    # 点卡「随便聊」：显式 [] 不挂
+    assert skills_for_persona("rational", []) == ""
+    assert skills_for_persona("goutou", []) == ""
+
+
+def test_skills_for_persona_explicit_id():
+    block = skills_for_persona("rational", ["vito_clinical_three_steps"])
+    assert "vito_clinical_three_steps" in block
+    assert "归因" in block or "处方" in block
+
+
+def test_skills_for_persona_rejects_other_persona_skill():
+    # 不可把狗头 skill 挂到 Vito 上
+    assert skills_for_persona("rational", ["goutou_relationship_counsel"]) == ""
+
+
+def test_skills_for_persona_ignores_unknown_id():
+    assert skills_for_persona("rational", ["not_a_real_skill"]) == ""
+
+
 def test_personas_include_goutou():
     from personas_data import PERSONAS
 

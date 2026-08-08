@@ -39,7 +39,8 @@ def chat(req: ChatRequest):
             "（注意:反驳是说出你自己的看法,不是替他们说话或复述他们的台词。）"
         )
 
-    skill_appendix = skills_for_persona(req.persona_id)
+    # 前端 skill_ids：[] 不挂；["vito_…"] 只挂该条（须属本人格）
+    skill_appendix = skills_for_persona(req.persona_id, req.skill_ids)
     soft_ctx = build_soft_context_appendix(req)
     # Memory 附录 + 注入元数据（前端 M2：本轮塞了哪些条）
     memory_appendix, memory_inject_meta = build_memory_system_appendix(
@@ -80,6 +81,8 @@ def chat(req: ChatRequest):
         client, req.model, messages
     )
     rag_debug["persona_id"] = req.persona_id
+    rag_debug["skill_ids"] = list(req.skill_ids or [])
+    rag_debug["skill_mounted"] = bool(skill_appendix)
     # 与 RAG tool 调试同头，避免再开 CORS 字段；前端读 memory_inject
     rag_debug["memory_inject"] = memory_inject_meta
 

@@ -42,6 +42,10 @@ class ChatRequest(BaseModel):
     memory_facts: list[MemoryFact] = []
     # 用户显示名：给 AI 称呼用（头像不进模型）
     user_display_name: str = ""
+    # —— Skill（前端浮层选择）——
+    # 空列表 = 本轮不挂 skill（点卡随便聊）；非空 = 只挂白名单内 id
+    # 未传字段时默认 []（不再「点谁自动全挂」）
+    skill_ids: list[str] = []
 
 
 class MemoryExistingItem(BaseModel):

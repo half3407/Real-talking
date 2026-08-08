@@ -40,17 +40,39 @@ def load_skill_text(skill_id: str) -> str:
         return ""
 
 
-def skills_for_persona(persona_id: str) -> str:
+def skills_for_persona(
+    persona_id: str,
+    skill_ids: list[str] | None = None,
+) -> str:
     """
     按人格汇总本轮 skill 文本，供拼进 system。
-    无人设绑定 skill 时返回 ""。
+
+    - skill_ids is None：兼容旧调用，挂上该人格 PERSONA_SKILLS 全部
+    - skill_ids == []：明确不挂（点卡「随便聊」）
+    - skill_ids 非空：只挂白名单内且属于该人格的 id（防越权挂别人的 skill）
     """
-    ids = PERSONA_SKILLS.get(persona_id) or []
-    if not ids:
+    allowed = list(PERSONA_SKILLS.get(persona_id) or [])
+    if not allowed and skill_ids is None:
+        return ""
+
+    if skill_ids is None:
+        selected = allowed
+    else:
+        allowed_set = set(allowed)
+        # 保序、去重、过滤非法 id
+        seen: set[str] = set()
+        selected = []
+        for sid in skill_ids:
+            if not sid or sid in seen or sid not in allowed_set:
+                continue
+            seen.add(sid)
+            selected.append(sid)
+
+    if not selected:
         return ""
 
     blocks: list[str] = []
-    for sid in ids:
+    for sid in selected:
         body = load_skill_text(sid)
         if not body:
             continue

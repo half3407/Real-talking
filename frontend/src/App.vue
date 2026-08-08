@@ -344,11 +344,12 @@ const lastRequestedId = ref(null)    // 最近请过谁,卡片高亮用
 // 卡片上展示的补充信息(不进 prompt;自我介绍见 LOCAL_OPENERS.intro)
 // tags：关键词分行展示，每项前加 ·
 const PERSONA_META = {
-  gentle:    { title: '糕点店少女', tags: ['共情', '不评判'] },
-  rational:  { title: '心理动力学医生', tags: ['结构', '微小处方'] },
+  gentle:    { title: '糕点店少女', tags: ['共情', '不评判', '挖善意'] },
+  // Vito：微处方已改为可选 skill，卡片不写「微小处方」
+  rational:  { title: '心理动力学医生', tags: ['结构', '防御', '模式'] },
   detective: { title: '叙事质检', tags: ['细节', '矛盾', '真相'] },
   profit:    { title: '资源顾问', tags: ['时间', '精力', '选项'] },
-  qiang:     { title: '过来人', tags: ['大白话', '先损后帮'] },
+  qiang:     { title: '过来人', tags: ['大白话', '先损后帮', '落地'] },
   goutou:    { title: '恋爱关系参谋', tags: ['事实', '建议', '停止条件'] },
 }
 function personaMeta(id) {
@@ -356,6 +357,173 @@ function personaMeta(id) {
 }
 function personaIntro(id) {
   return (LOCAL_OPENERS[id] && LOCAL_OPENERS[id].intro) || ''
+}
+
+/**
+ * 卡片悬停/点按浮层（前端预览；后端仍按人格硬挂 skill，未接 skillId）。
+ * - 对外不说 skill：个性化叫「结构 / 参谋流程 / 绝活…」
+ * - skills[] 与 backend PERSONA_SKILLS 对齐；空数组 = 无人设专项流程
+ */
+const PERSONA_PANEL = {
+  gentle: {
+    skillWord: '绝活',
+    guide:
+      '小暖暂时没有固定「流程」哦，就是想陪你聊聊。写好日记后点卡片就好～',
+    skills: [],
+  },
+  rational: {
+    skillWord: '绝活',
+    guide:
+      '下面是可选的诊疗结构；想先随便聊，点卡片本身就好。悬停可看可选方式。',
+    skills: [
+      {
+        id: 'vito_clinical_three_steps',
+        blurb: '为你找归因、溯根源、开一剂微处方',
+      },
+    ],
+  },
+  detective: {
+    skillWord: '绝招',
+    guide:
+      '本探长暂时没有额外套装流程——案卷够了直接点卡，我拆矛盾、追省略。',
+    skills: [],
+  },
+  profit: {
+    skillWord: '绝活',
+    guide:
+      '暂无固定模板简报。把处境摊开后点卡片，我做选项与仓位表。',
+    skills: [],
+  },
+  qiang: {
+    skillWord: '套路',
+    guide:
+      '强哥这儿暂时没整花活套路，有事直说。写完点卡，先损两句再给实招。',
+    skills: [],
+  },
+  goutou: {
+    skillWord: '绝招',
+    guide:
+      '下面是可选的参谋流程；想先唠两句，点卡片本身就好。',
+    skills: [
+      {
+        id: 'goutou_relationship_counsel',
+        blurb: '接情绪、拆事实、给一步可做的招',
+      },
+    ],
+  },
+}
+
+const PANEL_LEAVE_MS = 500
+/** 当前展开浮层的人格 id */
+const panelOpenId = ref(null)
+let panelLeaveTimer = null
+/** 预览：最近一次选择 { personaId, skillId: string|null }；null=点卡不挂流程 */
+const lastSkillMenuChoice = ref(null)
+
+function personaPanel(personaId) {
+  return (
+    PERSONA_PANEL[personaId] || {
+      skillWord: '绝活',
+      guide: '写好日记后点卡片就可以聊。',
+      skills: [],
+    }
+  )
+}
+
+function skillCount(personaId) {
+  const sk = personaPanel(personaId).skills
+  return sk && sk.length ? sk.length : 0
+}
+
+/** 角标：有 x 套绝活/绝招/套路 */
+function skillBadgeText(personaId) {
+  const n = skillCount(personaId)
+  if (!n) return ''
+  const word = personaPanel(personaId).skillWord || '绝活'
+  return `有${n}套${word}`
+}
+
+function isCoarsePointer() {
+  try {
+    return window.matchMedia('(pointer: coarse)').matches
+  } catch {
+    return false
+  }
+}
+
+function openPersonaPanel(personaId) {
+  if (panelLeaveTimer) {
+    clearTimeout(panelLeaveTimer)
+    panelLeaveTimer = null
+  }
+  panelOpenId.value = personaId
+}
+
+function scheduleClosePersonaPanel(personaId) {
+  if (panelLeaveTimer) clearTimeout(panelLeaveTimer)
+  panelLeaveTimer = setTimeout(() => {
+    if (panelOpenId.value === personaId) panelOpenId.value = null
+    panelLeaveTimer = null
+  }, PANEL_LEAVE_MS)
+}
+
+function closePersonaPanel() {
+  if (panelLeaveTimer) {
+    clearTimeout(panelLeaveTimer)
+    panelLeaveTimer = null
+  }
+  panelOpenId.value = null
+}
+
+function onPersonaSlotEnter(personaId) {
+  // 触屏靠点按打开，不跟鼠标假悬停
+  if (isCoarsePointer()) return
+  openPersonaPanel(personaId)
+}
+
+function onPersonaSlotLeave(personaId) {
+  if (isCoarsePointer()) return
+  scheduleClosePersonaPanel(personaId)
+}
+
+/**
+ * 点卡：
+ * - 无用户日记 → 本地开场
+ * - 桌面 → 不挂 skill 直接请求
+ * - 触屏 → 第一次只打开浮层；浮层已开再点 = 不挂 skill 请求
+ */
+function onPersonaCardClick(personaId) {
+  if (loading.value) return
+  const hasUserMessage = messages.value.some(m => m.role === 'user')
+  if (!hasUserMessage) {
+    closePersonaPanel()
+    lastSkillMenuChoice.value = { personaId, skillId: null }
+    requestPersona(personaId, { skillId: null })
+    return
+  }
+  if (isCoarsePointer()) {
+    if (panelOpenId.value !== personaId) {
+      openPersonaPanel(personaId)
+      lastRequestedId.value = personaId
+      return
+    }
+    closePersonaPanel()
+    lastSkillMenuChoice.value = { personaId, skillId: null }
+    requestPersona(personaId, { skillId: null })
+    return
+  }
+  closePersonaPanel()
+  lastSkillMenuChoice.value = { personaId, skillId: null }
+  requestPersona(personaId, { skillId: null })
+}
+
+/** 浮层里点某一方式（单选即发；多选提交见笔记「未来」） */
+function pickSkillFromPanel(personaId, skillId) {
+  if (loading.value) return
+  if (!messages.value.some(m => m.role === 'user')) return
+  lastSkillMenuChoice.value = { personaId, skillId }
+  closePersonaPanel()
+  requestPersona(personaId, { skillId })
 }
 
 /** 从当前 messages 重算角标：只统计「最后一条 user 之后」的 assistant（按 persona.id） */
@@ -410,7 +578,7 @@ const LOCAL_OPENERS = {
   },
   rational: {
     // Dr. Vito · 心理动力学医生（不抢军师话术）
-    intro: 'Dr.Vito。看防御与重复模式，开微小处方。恋爱怎么回消息——那是军师的活。',
+    intro: 'Dr.Vito。看防御与重复模式，可开微小处方。恋爱怎么回消息——那是军师的活。',
     lines: [
       '你好。把最近反复卡住的事摊开即可，不必工整。写完点我，我们看结构，不聊鸡汤。',
       '我在。先写一件具体的事，或一种反复出现的感受与你事后怎么解释自己。',
@@ -817,8 +985,10 @@ function buildPersonaPayload(persona, continueCount) {
 
 // 点名某人格：模型可选 search_knowledge；rag_query/rag_hits 仅作软提示与缓存
 // Memory：总开关开时附带 active 事实，后端写入 system【关于用户的已知事实】
-async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
+// skillId：null/缺省 → skill_ids=[] 不挂；有值 → skill_ids=[id]
+async function streamOnePersona(payload, personaId, idx, ragQuery = '', skillId = null) {
   const hadNewUserText = !!(ragQuery && ragQuery.trim())
+  const skill_ids = skillId ? [skillId] : []
   try {
     // apiFetch：统一 header（Phase 1 自动带 JWT）；流式仍读 res.body
     const res = await apiFetch('/api/chat', {
@@ -836,6 +1006,8 @@ async function streamOnePersona(payload, personaId, idx, ragQuery = '') {
         memory_facts: memoryFactsForChat(),
         // 用户显示名 → AI 称呼（头像仅 UI，不上传模型）
         user_display_name: displayName.value || '',
+        // 点卡 []；浮层选方式 [skill_id] — 后端 skills_for_persona 白名单挂载
+        skill_ids,
       },
     })
     // 若将来后端对鉴权返回 401/403，也走人设句，不弹窗、不贴原始状态码
@@ -907,14 +1079,28 @@ async function send() {
   saveConversation()
 }
 
-// 尚无用户倾诉:本地开场(零 token)。有用户消息后:点谁谁说;同人第 2+ 次加继续深入
-async function requestPersona(personaId) {
+/**
+ * 尚无用户倾诉:本地开场(零 token)。有用户消息后:点谁谁说;同人第 2+ 次加继续深入。
+ * @param {{ skillId?: string|null }} [opts]
+ *   skillId: null/缺省=不挂 skill；有值=本轮挂该方式（POST skill_ids）
+ */
+async function requestPersona(personaId, opts = {}) {
   // 防止重复点同一人格时,上一次还没返回就又发起请求
   if (loading.value) return
   const persona = personas.value.find(p => p.id === personaId)
   if (!persona) return
 
   lastRequestedId.value = personaId
+  closePersonaPanel()
+
+  // 本轮 skill：优先 opts；否则看 lastSkillMenuChoice（浮层点选会先写入）
+  const skillId =
+    opts.skillId !== undefined
+      ? opts.skillId
+      : (lastSkillMenuChoice.value &&
+        lastSkillMenuChoice.value.personaId === personaId
+        ? lastSkillMenuChoice.value.skillId
+        : null)
 
   // —— 用户还没写过字:绝不调 DeepSeek,随机本地开场(可反复点换一条) ——
   // localOnly：只展示，不进 buildTranscript / 不进模型前文，也不计入深入角标
@@ -963,7 +1149,7 @@ async function requestPersona(personaId) {
   await scrollToBottom()
 
   try {
-    await streamOnePersona(payload, personaId, idx, ragQuery)
+    await streamOnePersona(payload, personaId, idx, ragQuery, skillId)
     // 错 key 等人设提示不要剥前缀；正常回复仍去掉偶发【名字】
     if (!messages.value[idx].localOnly) {
       messages.value[idx].content = messages.value[idx].content.replace(/^\s*【[^】]*】\s*/, '')
@@ -1003,7 +1189,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="app">
+  <div class="app" @click="closePersonaPanel">
     <!-- 最左:导航栏(logo + 模式 + 头像) -->
     <nav class="rail">
       <div class="rail-logo-wrap" title="Real Talking">
@@ -1096,36 +1282,76 @@ onMounted(async () => {
 
       <div class="persona-bar">
         <div class="personas">
-          <button v-for="p in personas" :key="p.id" type="button"
-                  :class="['persona-card', { active: lastRequestedId === p.id, talking: isTalking(p.id) }]"
-                  :style="{ '--tint': personaColor(p) }"
-                  :disabled="loading"
-                  :title="!messages.some(m => m.role === 'user')
-                    ? `点 ${p.name}：本地开场，不调用模型`
-                    : (speakCountSinceUser[p.id]
-                      ? `本轮已请 ${speakCountSinceUser[p.id]} 次，再点将请 ${p.name} 继续深入`
-                      : `点 ${p.name} 请他根据当前记录回复`)"
-                  @click="requestPersona(p.id)">
-            <span v-if="speakCountSinceUser[p.id]" class="order">{{ speakCountSinceUser[p.id] }}</span>
-            <div class="card-portrait">
-              <img class="persona-art" :class="{ 'is-photo': portraitIsPhoto(p.id) }"
-                   :src="portraitUrl(p.id, 'card')" :alt="p.name"
-                   width="64" height="64" draggable="false"
-                   @error="onPortraitError" />
-            </div>
-            <div class="card-meta">
-              <div class="p-name">{{ p.name }}</div>
-              <div class="p-tags">
-                <span v-for="(tag, ti) in personaMeta(p.id).tags" :key="ti" class="p-tag">· {{ tag }}</span>
+          <div
+            v-for="p in personas"
+            :key="p.id"
+            class="persona-slot"
+            :class="{ 'panel-open': panelOpenId === p.id }"
+            @mouseenter="onPersonaSlotEnter(p.id)"
+            @mouseleave="onPersonaSlotLeave(p.id)"
+          >
+            <button type="button"
+                    :class="['persona-card', {
+                      active: lastRequestedId === p.id,
+                      talking: isTalking(p.id),
+                      'panel-open': panelOpenId === p.id,
+                    }]"
+                    :style="{ '--tint': personaColor(p) }"
+                    :disabled="loading"
+                    :title="!messages.some(m => m.role === 'user')
+                      ? `点 ${p.name}：本地开场，不调用模型`
+                      : (skillCount(p.id)
+                        ? `点卡片：随便聊；悬停/点按可看可选${personaPanel(p.id).skillWord}`
+                        : (speakCountSinceUser[p.id]
+                          ? `本轮已请 ${speakCountSinceUser[p.id]} 次，再点将请 ${p.name} 继续深入`
+                          : `点 ${p.name} 请他根据当前记录回复`))"
+                    @click.stop="onPersonaCardClick(p.id)">
+              <span v-if="speakCountSinceUser[p.id]" class="order">{{ speakCountSinceUser[p.id] }}</span>
+              <span v-if="skillBadgeText(p.id)" class="skill-badge">{{ skillBadgeText(p.id) }}</span>
+              <div class="card-portrait">
+                <img class="persona-art" :class="{ 'is-photo': portraitIsPhoto(p.id) }"
+                     :src="portraitUrl(p.id, 'card')" :alt="p.name"
+                     width="64" height="64" draggable="false"
+                     @error="onPortraitError" />
               </div>
-            </div>
-            <div class="card-expand" aria-hidden="true">
+              <div class="card-meta">
+                <div class="p-name">{{ p.name }}</div>
+                <div class="p-tags">
+                  <span v-for="(tag, ti) in personaMeta(p.id).tags" :key="ti" class="p-tag">· {{ tag }}</span>
+                </div>
+              </div>
+            </button>
+
+            <!-- 悬停/点按浮层：intro + 人格引导 + 可选方式（0 缝贴卡底，离开延迟收起） -->
+            <div
+              v-show="panelOpenId === p.id"
+              class="card-panel"
+              role="dialog"
+              :aria-label="`${p.name} 简介与可选方式`"
+              @click.stop
+            >
               <p class="p-intro">{{ personaIntro(p.id) }}</p>
+              <p class="p-guide">{{ personaPanel(p.id).guide }}</p>
+              <template v-if="skillCount(p.id)">
+                <div class="p-panel-divider" aria-hidden="true"></div>
+                <div class="p-skill-list">
+                  <button
+                    v-for="s in personaPanel(p.id).skills"
+                    :key="s.id"
+                    type="button"
+                    class="p-skill-opt"
+                    :disabled="loading || !messages.some(m => m.role === 'user')"
+                    @click="pickSkillFromPanel(p.id, s.id)"
+                  >
+                    {{ s.blurb }}
+                  </button>
+                </div>
+              </template>
             </div>
-          </button>
+          </div>
         </div>
-        <p class="hint" title="先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录">
-          先写日记再点卡片请人听 · 再点同一人可深入 · 空聊点卡本地开场 · 左下角「我」里：记忆 / 调试 / 登录
+        <p class="hint" title="先写日记再点卡；有绝活的卡可悬停看可选方式；空聊点卡本地开场；左下角「我」">
+          先写日记再点卡请人听 · 悬停卡片可看可选方式/绝活 · 点卡片本身先随便聊 · 空聊点卡本地开场
         </p>
       </div>
 
@@ -2205,9 +2431,21 @@ body { background: #c8b89a; }
   overflow: visible;
   padding: 1px 0;
 }
-.persona-card {
+/* 单卡槽：承载卡片 + skill 下拉 */
+.persona-slot {
   position: relative;
   flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+}
+.persona-slot.panel-open {
+  z-index: 30;
+}
+.persona-card {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
   display: flex;
   flex-direction: row;
   /* 头像拉满卡片高度；文字区顶对齐保证跨卡名字同一线 */
@@ -2245,11 +2483,36 @@ body { background: #c8b89a; }
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .persona-card.talking { border-color: #3d6aaa; }
+.persona-card.panel-open {
+  border-color: var(--wood);
+  z-index: 31;
+  box-shadow: 2px 4px 0 rgba(58, 46, 34, 0.12);
+}
 .persona-card .order {
   position: absolute; top: -5px; right: -4px; min-width: 15px; height: 15px; padding: 0 3px;
   background: var(--wood-dark); color: #f4e8c8; border: 1px solid #2a2018; border-radius: 3px;
   font-size: 9px; font-weight: 800;
   display: flex; align-items: center; justify-content: center; z-index: 2;
+}
+/* 有 x 套绝活/绝招：左上小角标 */
+.persona-card .skill-badge {
+  position: absolute;
+  top: -6px;
+  left: -4px;
+  z-index: 2;
+  max-width: calc(100% - 8px);
+  padding: 1px 5px;
+  background: #3d6aaa;
+  color: #f4f0e8;
+  border: 1px solid #2a2018;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }
 .card-portrait {
   flex: 0 0 64px;            /* 立绘列宽；想再满可改 68～72 */
@@ -2335,48 +2598,86 @@ body { background: #c8b89a; }
   text-overflow: ellipsis;
   max-width: 100%;
 }
-/* 长简介：悬停浮层 */
-.card-expand {
+/* 简介 + 可选方式浮层：贴卡底 0 缝；高度随内容，列表区可滚 */
+.card-panel {
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(100% + 3px);
+  top: 100%; /* 与卡片间距 0 */
   width: 100%;
-  min-width: 160px;
-  max-width: min(260px, 80vw);
-  max-height: 0;
-  opacity: 0;
-  overflow: hidden;
-  pointer-events: none;
-  transform: translateY(-4px) scale(0.98);
-  transform-origin: top left;
-  transition:
-    max-height 0.3s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.2s ease,
-    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-  z-index: 30;
-}
-.persona-card:hover:not(:disabled) .card-expand,
-.persona-card:focus-visible:not(:disabled) .card-expand {
-  max-height: 130px;
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-.p-intro {
-  margin: 0;
-  padding: 7px 9px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: #4a3c30;
+  min-width: 168px;
+  max-width: min(280px, 92vw);
+  z-index: 40;
+  padding: 8px;
+  box-sizing: border-box;
   text-align: left;
   background: #fffdf8;
   border: 2px solid var(--line);
-  border-radius: 6px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0 0 8px 8px;
   box-shadow: 0 8px 18px rgba(42, 32, 24, 0.14);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(280px, 50vh);
+  overflow: hidden;
+}
+.p-intro {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #4a3c30;
   white-space: pre-wrap;
-  box-sizing: border-box;
-  max-height: 118px;
+  flex: 0 1 auto;
+  max-height: 5.6em;
   overflow-y: auto;
+}
+.p-guide {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.p-panel-divider {
+  height: 0;
+  border: 0;
+  border-top: 1px dashed var(--line);
+  margin: 2px 0;
+}
+.p-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.p-skill-opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.p-skill-opt:hover:not(:disabled),
+.p-skill-opt:focus-visible:not(:disabled) {
+  border-color: var(--wood);
+  background: var(--tint, #f6f0e4);
+  outline: none;
+}
+.p-skill-opt:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* ---- 对话区 ---- */
@@ -2444,13 +2745,6 @@ body { background: #c8b89a; }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); }
 .send-btn:disabled { background: #a09080; border-color: #706050; cursor: not-allowed; }
 
-@media (hover: none) {
-  .persona-card:focus .card-expand {
-    max-height: 130px;
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
 @media (max-width: 1200px) {
   /* 中屏：提示再窄一点 */
   .hint { flex: 0 1 24%; min-width: 140px; max-width: 220px; font-size: 12px; padding: 7px 10px; }
@@ -2475,7 +2769,9 @@ body { background: #c8b89a; }
     font-size: 12.5px;
   }
   .personas { flex-wrap: wrap; flex: none; }
-  .persona-card { flex: 1 1 calc(50% - 5px); min-width: 140px; }
+  .persona-slot { flex: 1 1 calc(50% - 5px); min-width: 140px; }
+  .persona-card { flex: 1 1 auto; min-width: 0; }
+  .card-panel { max-width: none; }
   .card-portrait { flex-basis: 60px; width: 60px; }
   .persona-art { min-height: 60px; }
 }
