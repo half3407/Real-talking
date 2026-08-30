@@ -841,8 +841,6 @@ function deleteConversation(id) {
   })
 }
 
-// 每个人格的气泡底色 —— 想改颜色,改这里就行。
-// 左边是人格 id(和后端 PERSONAS 的 key 一致),右边是颜色(#RRGGBB 十六进制)
 const PERSONA_COLORS = {
   gentle:    '#fbeaf2',   // 🐰 小暖
   rational:  '#fff1e6',   // 👩‍⚕️ Dr. Vito
