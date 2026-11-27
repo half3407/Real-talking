@@ -1,13 +1,17 @@
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { LS, lsGetRaw, lsSetRaw } from './api/localStore.js'
 import { apiGetJson, apiFetch } from './api/client.js'
+import { ReplyError, readChatReply } from './api/chatReply.js'
+import { readChatDebug } from './api/chatDebug.js'
 import { useConversations } from './composables/useConversations.js'
 import { useMemory } from './composables/useMemory.js'
 import { useAuth } from './composables/useAuth.js'
 import { useProfile, avatarUrl } from './composables/useProfile.js'
-import * as apiConvRepo from './repos/apiConversationsRepo.js'
-import * as apiMemRepo from './repos/apiMemoryRepo.js'
+import { useWorkspaceSync } from './composables/useWorkspaceSync.js'
+import { isContextMessage, usePersonaReply } from './composables/usePersonaReply.js'
+import { hasLegacySharedData } from './repos/localWorkspaceRepo.js'
+import WorkspaceReview from './components/WorkspaceReview.vue'
 
 // —— 设置: API key 只存在本机,绝不发去后端存库 ——
 const apiKey = ref(lsGetRaw(LS.API_KEY) || '')
@@ -80,18 +84,16 @@ function clearRoundRagCache() {
  * - RAG tool：mode/hits → roundRagHits
  * - Memory 注入（M2）：memory_inject → lastMemoryInject（本轮 system 里塞了哪些记忆）
  */
-function parseRagDebugHeader(res, hadNewUserText) {
+function parseRagDebugHeader(res, reply) {
+  const { ragQuery } = reply.debug
   const b64 = res.headers.get('X-Rag-Debug')
   if (!b64) {
-    lastRagDebug.value = { reason: '响应无 X-Rag-Debug（请确认后端已重启）', skipped: true, hits: [] }
+    lastRagDebug.value = { reason: '响应未提供检索调试信息', skipped: true, hits: [], sentQuery: ragQuery }
     lastMemoryInject.value = null
     return
   }
   try {
-    const json = decodeURIComponent(
-      Array.from(atob(b64), (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
-    )
-    const info = JSON.parse(json)
+    const info = readChatDebug(b64, reply.debug)
     lastRagDebug.value = info
     // M2：本轮 Memory 读路径选取结果（full / related / diversity …）
     lastMemoryInject.value = info.memory_inject || null
@@ -101,13 +103,13 @@ function parseRagDebugHeader(res, hadNewUserText) {
         text: h.text || '',
         source: h.source || '',
       }))
-      if (info.query) roundRagQuery.value = info.query
-    } else if (hadNewUserText && info.mode === 'no_tool') {
+      roundRagQuery.value = info.query || ''
+    } else if (ragQuery && info.mode === 'no_tool') {
       // 新用户话 + 模型选择不搜 → 不把上轮资料硬留给后面逻辑混淆；下一人格仍可自己 tool call
       clearRoundRagCache()
     }
   } catch (e) {
-    lastRagDebug.value = { reason: '解析调试头失败: ' + e.message, skipped: true, hits: [] }
+    lastRagDebug.value = { reason: '无法读取检索调试信息', skipped: true, hits: [], sentQuery: ragQuery }
     lastMemoryInject.value = null
   }
 }
@@ -141,24 +143,30 @@ function originLabel(origin) {
 }
 
 
-// —— 会话（Phase 0：local repo；账号期可换 Api repo）——
-const loading = ref(false)
+const workspace = useWorkspaceSync()
+const { scope, data: workspaceData, phase, issue, syncing, localStatus, canEditMemory,
+  needsReview, canResubmit, reviewCloud, hasPending, importPending, importResult } = workspace
+const canEdit = computed(() => !!scope.value && !importPending.value)
+const canGenerate = computed(() => canEdit.value && phase.value !== 'loading')
 const {
-  conversations,
   currentId,
   messages,
   sortedConversations,
-  saveConversation,
+  appendMessage,
   newConversation: _newConversation,
   switchConversation: _switchConversation,
   deleteConversation: _deleteConversation,
-  hydrateFromLocal,
-  hydrateFromCloudList,
-  setCloudSync: setConvCloudSync,
-  hydrateGuestFromLocal: convGuestLocal,
-} = useConversations()
+} = useConversations(workspace)
+const { activeReply, loading, visibleMessages, startReply, isCurrentReply, finishReply, stopGeneration } =
+  usePersonaReply({
+    scope, currentId, messages, appendMessage,
+    onTargetLost: resetConversationView,
+    onFinish() {
+      syncSpeakCountsFromMessages()
+      if (stick.value) void scrollToBottom()
+    },
+  })
 
-// —— Memory（composable + localMemoryRepo）——
 const {
   memoryEnabled,
   memFloatOpen,
@@ -175,7 +183,6 @@ const {
   rejectedMemoryItems,
   pendingMemoryCount,
   rejectedMemoryCount,
-  loadMemoryItems,
   saveMemoryEnabled,
   memoryFactsForChat,
   addMemoryActive,
@@ -193,21 +200,19 @@ const {
   restoreMemory,
   deleteMemoryForever,
   proposeMemoriesFromSegment: _proposeMemoriesFromSegment,
-  setCloudSync: setMemCloudSync,
-  hydrateFromCloud: memHydrateCloud,
-  hydrateGuestFromLocal: memGuestLocal,
-} = useMemory({
+  cancelProposal,
+  resetMemoryPanel,
+} = useMemory(workspace, {
   getApiKey: () => apiKey.value,
   getBaseUrl: () => baseUrl,
   getModel: () => model.value,
   getUserText: () => userTextSinceLastAssistant(),
-  isBusy: () => loading.value,
 })
 
 /** 手动「生成本段申请」：强制再抽本段 */
 async function proposeMemoriesFromSegment() {
-  await _proposeMemoriesFromSegment({ silent: false, force: true })
-  ragFloatOpen.value = false
+  const result = await _proposeMemoriesFromSegment({ silent: false, force: true })
+  if (result.ok) ragFloatOpen.value = false
 }
 
 /**
@@ -224,6 +229,7 @@ function maybeAutoProposeOnCardClick(ragQuery) {
 
 // —— 账号 ——
 const {
+  token,
   user,
   isLoggedIn,
   authOpen,
@@ -232,14 +238,14 @@ const {
   authPassword,
   authError,
   authBusy,
-  importPromptOpen,
   openAuth,
   closeAuth,
   submitAuth,
   logout: _logout,
   refreshMe,
-  hasLocalGuestData,
-  importLocalData,
+  restoreState,
+  authStorageError,
+  saveToken,
 } = useAuth()
 
 const {
@@ -257,60 +263,208 @@ const {
   closeProfile,
   saveProfile,
   hydrateFromUser,
-} = useProfile()
+  resetProfilePanel,
+} = useProfile(workspace)
 
-async function afterLoginSuccess(userFromAuth) {
-  setConvCloudSync(true)
-  setMemCloudSync(true)
-  if (userFromAuth) hydrateFromUser(userFromAuth)
-  try {
-    const list = await apiConvRepo.listFull()
-    hydrateFromCloudList(list)
-    memHydrateCloud(await apiMemRepo.loadAll())
-  } catch (e) {
-    console.warn('[auth] 拉取云端数据失败', e)
-    alert('登录成功，但拉取云端数据失败：' + (e.message || e))
+const importPromptOpen = ref(false)
+const importBusy = ref(false)
+const importNotice = ref('')
+const reviewOpen = ref(false)
+const reviewBusy = ref(false)
+const reviewError = ref('')
+const draftPickerOpen = ref(false)
+const draftOptions = ref([])
+const keyStorageError = ref(false)
+const legacyShared = hasLegacySharedData()
+let offerImport = false
+
+const guestHasData = computed(() => {
+  if (!scope.value?.token) return false
+  const guest = workspace.guestSnapshot()
+  return guest.conversations.some((conv) => conv.messages.length) ||
+    !!guest.memory.items.length || guest.memory.memory_enabled
+})
+const canImport = computed(() =>
+  guestHasData.value && phase.value === 'ready' && !issue.value &&
+    !hasPending.value && !syncing.value && !importPending.value
+)
+const canRecoverDraft = computed(() => !!scope.value?.token && phase.value === 'ready' &&
+  !hasPending.value && !importPending.value && !syncing.value && !loading.value)
+
+watch(canImport, maybeOfferGuestImport)
+watch(importPending, (pending, wasPending) => {
+  if (!pending && wasPending && importResult.value) {
+    const result = importResult.value
+    importNotice.value = `已导入游客数据。会话新增或更新 ${result.conversations_upserted} 条，记忆 ${result.memory_upserted} 条。`
+    resetConversationView()
   }
+})
+
+function resetConversationView() {
+  lastRequestedId.value = null
+  lastSkillMenuChoice.value = null
+  lastRagDebug.value = null
+  lastMemoryInject.value = null
+  clearRoundRagCache()
+  closePersonaPanel()
+  stick.value = true
   syncSpeakCountsFromMessages()
-  if (hasLocalGuestData()) {
-    importPromptOpen.value = true
+  void scrollToBottom()
+}
+
+function selectIdentity(me, offerGuestImport = false) {
+  stopGeneration()
+  resetMemoryPanel()
+  workspace.select(me, me ? token.value : '')
+  resetProfilePanel()
+  if (me) hydrateFromUser(me)
+  importPromptOpen.value = false
+  importBusy.value = false
+  importNotice.value = ''
+  reviewOpen.value = false
+  reviewBusy.value = false
+  reviewError.value = ''
+  draftPickerOpen.value = false
+  draftOptions.value = []
+  offerImport = offerGuestImport
+  ragFloatOpen.value = false
+  closeMeMenu()
+  input.value = ''
+  resetConversationView()
+}
+
+async function loadAccount() {
+  const session = scope.value
+  const previousId = currentId.value
+  if (await workspace.load() && scope.value === session) {
+    if (currentId.value === previousId) syncSpeakCountsFromMessages()
+    else resetConversationView()
+    maybeOfferGuestImport()
+    void scrollToBottom()
   }
+}
+
+function maybeOfferGuestImport() {
+  if (!offerImport || !canImport.value) return
+  offerImport = false
+  importPromptOpen.value = true
 }
 
 async function onSubmitAuth() {
   const data = await submitAuth()
-  if (data) await afterLoginSuccess(data.user)
+  if (!data || token.value !== data.access_token) return
+  selectIdentity(data.user, true)
+  await loadAccount()
 }
 
 function onLogout() {
+  stopGeneration()
   _logout()
-  setConvCloudSync(false)
-  setMemCloudSync(false)
-  // 回到本机缓存（可能是登录前的游客数据）
-  convGuestLocal()
-  memGuestLocal()
-  lastRequestedId.value = null
-  clearRoundRagCache()
-  lastRagDebug.value = null
-  syncSpeakCountsFromMessages()
+  selectIdentity(null)
 }
 
-async function onSaveProfile() {
-  await saveProfile({ isLoggedIn: isLoggedIn.value })
+async function restoreIdentity() {
+  const restoringToken = token.value
+  const me = await refreshMe()
+  if (me && token.value === restoringToken && user.value?.id === me.id) {
+    selectIdentity(me)
+    await loadAccount()
+  } else if (!scope.value && restoreState.value === 'guest') {
+    selectIdentity(null)
+  }
+}
+
+async function retrySync() {
+  if (restoreState.value === 'failed') return restoreIdentity()
+  if (phase.value === 'loadFailed') {
+    stopGeneration()
+    if (localStatus.value === 'failed') workspace.commit()
+    return loadAccount()
+  }
+  await workspace.retry()
+  maybeOfferGuestImport()
+}
+
+function reloadForSync() {
+  window.location.reload()
+}
+
+async function openSyncReview() {
+  if (reviewBusy.value) return
+  const session = scope.value
+  stopGeneration()
+  cancelProposal()
+  reviewOpen.value = true
+  reviewBusy.value = true
+  reviewError.value = ''
+  try {
+    await workspace.fetchReview()
+  } catch (error) {
+    if (scope.value === session) {
+      reviewError.value = error.status ? error.message : '无法拉取云端数据，请检查网络后重试。'
+    }
+  } finally {
+    if (scope.value === session) reviewBusy.value = false
+  }
+}
+
+function resolveSyncReview(choice) {
+  if (workspace.resolveReview(choice)) {
+    reviewOpen.value = false
+    resetConversationView()
+  } else if (localStatus.value === 'failed') {
+    reviewError.value = '浏览器无法保存处理结果，原有改动仍保留。'
+  }
+}
+
+function openDraftPicker() {
+  closeMeMenu()
+  draftOptions.value = workspace.listDrafts()
+  draftPickerOpen.value = true
+}
+
+async function restoreLocalDraft(id) {
+  if (!canRecoverDraft.value) return
+  const session = scope.value
+  draftPickerOpen.value = false
+  cancelProposal()
+  if (await workspace.recoverDraft(id) && scope.value === session) resetConversationView()
 }
 
 async function onImportLocal(mode) {
+  if (!canImport.value || importBusy.value) return
+  const session = scope.value
+  importBusy.value = true
+  stopGeneration()
+  cancelProposal()
+  importNotice.value = ''
   try {
-    await importLocalData(mode)
-    const list = await apiConvRepo.listFull()
-    hydrateFromCloudList(list)
-    memHydrateCloud(await apiMemRepo.loadAll())
-    syncSpeakCountsFromMessages()
-    alert(mode === 'replace' ? '已用本机数据覆盖云端' : '已合并本机数据到账号')
-  } catch (e) {
-    alert('导入失败：' + (e.message || e))
+    const imported = await workspace.importGuest(mode)
+    if (scope.value !== session) return
+    importPromptOpen.value = false
+    if (!imported) {
+      importNotice.value = '请先重试云端同步，再导入游客数据。'
+      return
+    }
+  } finally {
+    if (scope.value === session) importBusy.value = false
   }
 }
+
+const cloudStatus = computed(() => {
+  if (restoreState.value === 'restoring') return '正在恢复登录…'
+  if (restoreState.value === 'failed') return '暂时无法验证登录，重试或继续以游客身份使用。'
+  if (issue.value) return issue.value.message
+  if (phase.value === 'loading') return '正在拉取云端数据…'
+  if (phase.value === 'loadFailed') return workspaceData.value.refreshAfterImport
+    ? '导入已提交，云端快照拉取失败，请重试。'
+    : '云端拉取失败，已保留本机数据。'
+  if (importPending.value && syncing.value) return '正在同步游客导入…'
+  if (syncing.value) return '正在同步到云端…'
+  if (hasPending.value) return '本机改动待同步'
+  if (phase.value === 'ready') return '云端已同步'
+  return ''
+})
 
 function toggleMemFloat() {
   memFloatOpen.value = !memFloatOpen.value
@@ -541,7 +695,7 @@ function syncSpeakCountsFromMessages() {
     for (let i = lastUser + 1; i < msgs.length; i++) {
       const m = msgs[i]
       // localOnly：空 key / 错 key 等人设提示，不计入「继续深入」角标
-      if (m.localOnly) continue
+      if (!isContextMessage(m)) continue
       const pid = m.role === 'assistant' && m.persona && m.persona.id
       if (pid) counts[pid] = (counts[pid] || 0) + 1
     }
@@ -715,7 +869,7 @@ const KEY_ISSUE_LINES = {
   },
   bad: {
     gentle: [
-      '呜……小暖连上去了，可是钥匙好像不对，被云端婉拒了。检查一下 API key 是不是填错、过期了呀？',
+      '唔……小暖连上去了，可是钥匙好像不对，被云端婉拒了。检查一下 API key 是不是填错、过期了呀？',
       '模型那边说「认不出这把钥匙」。你看看上面的 key 复制完整了没，改好再点小暖一次哦。',
       '不是你的话有问题啦——是鉴权没过。换一份有效的 DeepSeek key，小暖就能回来听你说。',
       '连线失败：key 无效。别难过，改对密钥再点我，日记还在，小暖也在。',
@@ -772,73 +926,22 @@ function pickKeyIssueLine(personaId, kind) {
   return pack[Math.floor(Math.random() * pack.length)]
 }
 
-/** 从流正文 / 错误信息判断是否像 API key 鉴权失败 */
-function isLikelyApiKeyError(text) {
-  const t = String(text || '').toLowerCase()
-  if (!t.trim()) return false
-  return (
-    /error code:\s*401/.test(t) ||
-    /\b401\b/.test(t) ||
-    /authentication/.test(t) ||
-    /unauthorized/.test(t) ||
-    /invalid.*api.?key/.test(t) ||
-    /incorrect.*api.?key/.test(t) ||
-    /api[_ ]?key.*(invalid|incorrect|wrong|fail)/.test(t) ||
-    /(invalid|incorrect|wrong|fail).*api[_ ]?key/.test(t) ||
-    /鉴权/.test(t) ||
-    /密钥.*(无效|错误|失败)/.test(t) ||
-    /authentication.?fail/i.test(String(text || ''))
-  )
-}
-
-/** 将某条 assistant 气泡换成 key 问题人设句，且不计入深入角标 */
-function applyKeyIssueToMessage(idx, personaId, kind) {
-  if (idx < 0 || idx >= messages.value.length) return
-  messages.value[idx].content = pickKeyIssueLine(personaId, kind)
-  messages.value[idx].localOnly = true
-  syncSpeakCountsFromMessages()
-}
-
-
-// —— 会话操作包装：切对话时按该会话 messages 恢复点卡次数；新用户话才清零 ——
 function newConversation() {
-  _newConversation({
-    resetSpeakCounts,
-    clearRoundRagCache,
-    onSwitch: () => {
-      stick.value = true
-      lastRequestedId.value = null
-      lastRagDebug.value = null
-      syncSpeakCountsFromMessages()
-    },
-  })
+  if (!canEdit.value) return
+  stopGeneration()
+  if (_newConversation()) resetConversationView()
 }
 
 function switchConversation(id) {
-  if (loading.value) return
-  const ok = _switchConversation(id, {
-    // 不要 reset：每个对话框单独从消息历史重算
-    syncSpeakCounts: syncSpeakCountsFromMessages,
-    clearRoundRagCache,
-    onSwitch: () => {
-      stick.value = true
-      lastRequestedId.value = null
-      lastRagDebug.value = null
-      scrollToBottom()
-    },
-  })
-  if (ok) scrollToBottom()
+  if (!canEdit.value || id === currentId.value) return
+  stopGeneration()
+  if (_switchConversation(id)) resetConversationView()
 }
 
 function deleteConversation(id) {
-  _deleteConversation(id, {
-    onSwitch: () => {
-      stick.value = true
-      lastRequestedId.value = null
-      syncSpeakCountsFromMessages()
-      scrollToBottom()
-    },
-  })
+  if (!canEdit.value) return
+  if (activeReply.value?.conversationId === id) stopGeneration({ discard: true })
+  if (_deleteConversation(id)) resetConversationView()
 }
 
 const PERSONA_COLORS = {
@@ -905,7 +1008,7 @@ function isTalking(personaId) {
 }
 
 function saveKey() {
-  lsSetRaw(LS.API_KEY, apiKey.value)
+  keyStorageError.value = !lsSetRaw(LS.API_KEY, apiKey.value)
 }
 
 // 用户滚动时判断:离底部够近(80px 内)就继续自动跟随,否则别打扰他往上看
@@ -924,7 +1027,7 @@ async function scrollToBottom() {
 function presentIdsFor(personaId) {
   const ids = new Set()
   for (const m of messages.value) {
-    if (m.role === 'assistant' && m.persona && m.persona.id) ids.add(m.persona.id)
+    if (m.role === 'assistant' && m.persona?.id && isContextMessage(m)) ids.add(m.persona.id)
   }
   if (personaId) ids.add(personaId)
   return [...ids]
@@ -932,8 +1035,7 @@ function presentIdsFor(personaId) {
 
 function buildTranscript() {
   return messages.value
-    // localOnly：本地开场 / 空·错 key 人设句 → 不进圆桌剧本、不进模型
-    .filter(m => !m.localOnly)
+    .filter(isContextMessage)
     .map(m => {
       const who = m.role === 'user' ? '用户' : (m.persona ? m.persona.name : 'AI')
       return `【${who}】${m.content}`
@@ -943,14 +1045,14 @@ function buildTranscript() {
 
 /**
  * RAG 检索用 query：最后一条「真·assistant」之后的所有 user 原文，用换行拼接。
- * localOnly（空/错 key 人设提示）不挡「本段用户新话」。
+ * 本地提示、失败或取消的回复不会截断本段用户原文。
  * 无新用户话时返回空（后端跳过检索）。须在 push 空 assistant 之前调用。
  */
 function userTextSinceLastAssistant() {
   const list = messages.value
   let lastAsst = -1
   for (let i = 0; i < list.length; i++) {
-    if (list[i].role === 'assistant' && !list[i].localOnly) lastAsst = i
+    if (list[i].role === 'assistant' && isContextMessage(list[i])) lastAsst = i
   }
   const parts = []
   for (let i = lastAsst + 1; i < list.length; i++) {
@@ -984,64 +1086,58 @@ function buildPersonaPayload(persona, continueCount) {
 // 点名某人格：模型可选 search_knowledge；rag_query/rag_hits 仅作软提示与缓存
 // Memory：总开关开时附带 active 事实，后端写入 system【关于用户的已知事实】
 // skillId：null/缺省 → skill_ids=[] 不挂；有值 → skill_ids=[id]
-async function streamOnePersona(payload, personaId, idx, ragQuery = '', skillId = null) {
-  const hadNewUserText = !!(ragQuery && ragQuery.trim())
+async function streamOnePersona(reply, payload, ragQuery, skillId) {
+  const personaId = reply.message.persona.id
+  reply.debug = {
+    ragQuery: ragQuery.trim(),
+    memoryFacts: memoryFactsForChat().map(({ id, text }) => ({ id, text })),
+  }
   const skill_ids = skillId ? [skillId] : []
   try {
-    // apiFetch：统一 header（Phase 1 自动带 JWT）；流式仍读 res.body
     const res = await apiFetch('/api/chat', {
       method: 'POST',
+      token: reply.scope.token,
+      signal: reply.controller.signal,
       json: {
         messages: payload,
         api_key: apiKey.value,
         base_url: baseUrl,
         model: model.value,
+        stream_protocol: 'sse-v1',
         persona_id: personaId,
         present_ids: presentIdsFor(personaId),
-        rag_query: hadNewUserText ? ragQuery.trim() : '',
+        rag_query: reply.debug.ragQuery,
         rag_hits: roundRagHits.value,
         memory_enabled: memoryEnabled.value,
-        memory_facts: memoryFactsForChat(),
+        memory_facts: reply.debug.memoryFacts,
         // 用户显示名 → AI 称呼（头像仅 UI，不上传模型）
         user_display_name: displayName.value || '',
         // 点卡 []；浮层选方式 [skill_id] — 后端 skills_for_persona 白名单挂载
         skill_ids,
       },
     })
-    // 若将来后端对鉴权返回 401/403，也走人设句，不弹窗、不贴原始状态码
-    if (!res.ok) {
-      const errHint = `后端返回 ${res.status}`
-      if (res.status === 401 || res.status === 403 || isLikelyApiKeyError(errHint)) {
-        applyKeyIssueToMessage(idx, personaId, 'bad')
-      } else {
-        messages.value[idx].content += `\n[请求失败:${errHint}]`
-      }
+    if (!isCurrentReply(reply)) {
+      await res.body?.cancel().catch(() => {})
       return
     }
-
-    parseRagDebugHeader(res, hadNewUserText)
-
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      messages.value[idx].content += decoder.decode(value, { stream: true })
-      if (stick.value) await scrollToBottom()
+    if (res.ok) parseRagDebugHeader(res, reply)
+    await readChatReply(res, {
+      signal: reply.controller.signal,
+      onText(text) {
+        if (!isCurrentReply(reply)) return
+        reply.message.content += text
+        if (stick.value) void scrollToBottom()
+      },
+    })
+    if (!reply.message.content.trim()) throw new ReplyError('模型未返回内容，请重试。')
+    finishReply(reply, 'complete')
+  } catch (error) {
+    if (!isCurrentReply(reply)) return
+    const detail = error instanceof ReplyError ? error.message : '连接中断，请检查网络后重试。'
+    if (error.keyRejected && !reply.message.content) {
+      reply.message.content = pickKeyIssueLine(personaId, 'bad')
     }
-
-    // 错 key 等：后端常仍 200，把 [出错了:401/Authentication…] 写在流里 → 整段换成人设句
-    const body = messages.value[idx].content || ''
-    if (isLikelyApiKeyError(body)) {
-      applyKeyIssueToMessage(idx, personaId, 'bad')
-    }
-  } catch (e) {
-    const msg = e && e.message ? e.message : String(e)
-    if (isLikelyApiKeyError(msg)) {
-      applyKeyIssueToMessage(idx, personaId, 'bad')
-    } else {
-      messages.value[idx].content += `\n[请求失败:${msg}]`
-    }
+    finishReply(reply, 'failed', detail)
   }
 }
 
@@ -1062,19 +1158,18 @@ function onKeydown(e) {
 }
 
 // 只把用户话写进对话(像日记),不调用大模型;新用户输出后点卡次数从 0 再计
-async function send() {
+function send() {
   const text = input.value.trim()
-  if (!text || loading.value) return
+  if (!text || loading.value || !canEdit.value) return
 
-  messages.value.push({ role: 'user', content: text })
+  appendMessage(scope.value, currentId.value, { role: 'user', content: text })
   input.value = ''
   // 设计：有新的用户消息才重置（本段重新开始）
   resetSpeakCounts()
   // 用户有新倾诉 → 本轮旧 hits 作废，等下次点卡重新检索
   clearRoundRagCache()
   stick.value = true
-  await scrollToBottom()
-  saveConversation()
+  void scrollToBottom()
 }
 
 /**
@@ -1084,7 +1179,7 @@ async function send() {
  */
 async function requestPersona(personaId, opts = {}) {
   // 防止重复点同一人格时,上一次还没返回就又发起请求
-  if (loading.value) return
+  if (loading.value || !canGenerate.value) return
   const persona = personas.value.find(p => p.id === personaId)
   if (!persona) return
 
@@ -1105,17 +1200,16 @@ async function requestPersona(personaId, opts = {}) {
   const hasUserMessage = messages.value.some(m => m.role === 'user')
   if (!hasUserMessage) {
     const content = pickLocalOpener(personaId)
-    messages.value.push({ role: 'assistant', content, persona, localOnly: true })
+    appendMessage(scope.value, currentId.value, { role: 'assistant', content, persona, localOnly: true })
     syncSpeakCountsFromMessages()
     stick.value = true
     await scrollToBottom()
-    saveConversation()
     return
   }
 
   // 空 key：不弹窗、不调模型，人设随机一句（localOnly 不计入深入角标）
   if (!String(apiKey.value || '').trim()) {
-    messages.value.push({
+    appendMessage(scope.value, currentId.value, {
       role: 'assistant',
       content: pickKeyIssueLine(personaId, 'empty'),
       persona,
@@ -1124,7 +1218,6 @@ async function requestPersona(personaId, opts = {}) {
     syncSpeakCountsFromMessages()
     stick.value = true
     await scrollToBottom()
-    saveConversation()
     return
   }
   if (!model.value) { alert('请填写模型名'); return }
@@ -1134,50 +1227,31 @@ async function requestPersona(personaId, opts = {}) {
 
   // rag_query 须在 push 空 assistant 之前推导
   const ragQuery = userTextSinceLastAssistant()
-  // 有新用户倾诉时：自动抽记忆申请（与聊天并行，不阻塞气泡）
-  maybeAutoProposeOnCardClick(ragQuery)
-
   const payload = buildPersonaPayload(persona, n)
-  messages.value.push({ role: 'assistant', content: '', persona })
-  // 角标按 messages 重算，刷新/切会话可恢复
-  syncSpeakCountsFromMessages()
-  const idx = messages.value.length - 1
-  loading.value = true
+  const reply = startReply(persona)
+  if (!reply) return
+  maybeAutoProposeOnCardClick(ragQuery)
   stick.value = true
-  await scrollToBottom()
-
-  try {
-    await streamOnePersona(payload, personaId, idx, ragQuery, skillId)
-    // 错 key 等人设提示不要剥前缀；正常回复仍去掉偶发【名字】
-    if (!messages.value[idx].localOnly) {
-      messages.value[idx].content = messages.value[idx].content.replace(/^\s*【[^】]*】\s*/, '')
-    }
-    saveConversation()
-  } finally {
-    loading.value = false
-  }
+  void scrollToBottom()
+  await streamOnePersona(reply, payload, ragQuery, skillId)
 }
 
+function onPageHide() {
+  stopGeneration()
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener('online', retrySync)
+  window.removeEventListener('pagehide', onPageHide)
+  stopGeneration()
+  cancelProposal()
+})
+
 onMounted(async () => {
-  loadMemoryItems()
-  hydrateFromLocal()
-  // 若本机有 token，尝试恢复登录并拉云端
-  const me = await refreshMe()
-  if (me) {
-    setConvCloudSync(true)
-    setMemCloudSync(true)
-    hydrateFromUser(me)
-    try {
-      const list = await apiConvRepo.listFull()
-      hydrateFromCloudList(list)
-      memHydrateCloud(await apiMemRepo.loadAll())
-    } catch (e) {
-      console.warn('[auth] 恢复会话失败', e)
-    }
-  }
-  // 刷新后按当前对话框消息恢复点卡角标
-  syncSpeakCountsFromMessages()
-  await scrollToBottom()
+  window.addEventListener('online', retrySync)
+  window.addEventListener('pagehide', onPageHide)
+  if (token.value) void restoreIdentity()
+  else selectIdentity(null)
   try {
     personas.value = await apiGetJson('/api/personas')
   } catch (e) {
@@ -1230,9 +1304,13 @@ onMounted(async () => {
           <button type="button" class="me-menu-item" @click="openDebugFromMe">调试</button>
           <div class="me-menu-sep"></div>
           <template v-if="isLoggedIn">
+            <button v-if="guestHasData" type="button" class="me-menu-item" :disabled="!canImport"
+                    @click="closeMeMenu(); importPromptOpen = true">导入游客数据</button>
+            <button type="button" class="me-menu-item" :disabled="!canRecoverDraft"
+                    @click="openDraftPicker">恢复本机草稿</button>
             <button type="button" class="me-menu-item danger" @click="logoutFromMe">登出</button>
           </template>
-          <template v-else>
+          <template v-else-if="scope">
             <button type="button" class="me-menu-item" @click="openAuthFromMe('login')">登录</button>
             <button type="button" class="me-menu-item primary" @click="openAuthFromMe('register')">注册</button>
           </template>
@@ -1244,15 +1322,15 @@ onMounted(async () => {
 
     <!-- 中间:最近对话 -->
     <aside class="sidebar">
-      <button class="new-btn" type="button" @click="newConversation">
-        新对话 <span class="plus">＋</span>
+      <button class="new-btn" type="button" :disabled="!canEdit" @click="newConversation">
+        新对话 <span class="plus" aria-hidden="true">＋</span>
       </button>
       <div class="conv-list">
         <div v-for="c in sortedConversations" :key="c.id"
              :class="['conv-item', { active: c.id === currentId }]"
              @click="switchConversation(c.id)">
           <span class="conv-title">{{ c.title || '新对话' }}</span>
-          <button class="conv-del" type="button" title="删除这段对话"
+          <button class="conv-del" type="button" title="删除这段对话" :disabled="!canEdit"
                   @click.stop="deleteConversation(c.id)">×</button>
         </div>
         <p v-if="sortedConversations.length === 0" class="conv-empty">还没有对话</p>
@@ -1278,6 +1356,27 @@ onMounted(async () => {
         </div>
       </header>
 
+      <div v-if="cloudStatus || localStatus || authStorageError || keyStorageError || importNotice" class="save-status">
+        <span role="status">
+          <span v-if="localStatus === 'saved'">本机已保存</span>
+          <span v-if="localStatus === 'failed'">浏览器保存失败。当前改动可能在刷新后丢失。</span>
+          <span v-if="cloudStatus">{{ cloudStatus }}</span>
+          <span v-if="importNotice">{{ importNotice }}</span>
+          <span v-if="authStorageError">{{ authStorageError }}</span>
+          <span v-if="keyStorageError">浏览器无法保存 API key。</span>
+        </span>
+        <button v-if="restoreState === 'failed' || (phase === 'loadFailed' && !needsReview) ||
+                      issue?.kind === 'retry' || localStatus === 'failed'"
+                type="button" @click="retrySync">重试</button>
+        <button v-if="needsReview" type="button" @click="openSyncReview">核对本机与云端</button>
+        <button v-if="issue?.kind === 'reload'" type="button" @click="reloadForSync">刷新页面</button>
+        <button v-if="issue?.kind === 'reauth'" type="button" @click="onLogout">登出并重新登录</button>
+        <button v-if="restoreState === 'failed'" type="button" @click="onLogout">继续以游客身份使用</button>
+        <button v-if="authStorageError" type="button" @click="saveToken">重试保存登录状态</button>
+        <button v-if="keyStorageError" type="button" @click="saveKey">重试保存 API key</button>
+      </div>
+      <p v-if="legacyShared" class="legacy-status">旧版本的共用缓存已原样保留，待确认归属后再恢复。</p>
+
       <div class="persona-bar">
         <div class="personas">
           <div
@@ -1295,7 +1394,7 @@ onMounted(async () => {
                       'panel-open': panelOpenId === p.id,
                     }]"
                     :style="{ '--tint': personaColor(p) }"
-                    :disabled="loading"
+                    :disabled="loading || !canGenerate"
                     :title="!messages.some(m => m.role === 'user')
                       ? `点 ${p.name}：本地开场，不调用模型`
                       : (skillCount(p.id)
@@ -1338,7 +1437,7 @@ onMounted(async () => {
                     :key="s.id"
                     type="button"
                     class="p-skill-opt"
-                    :disabled="loading || !messages.some(m => m.role === 'user')"
+                    :disabled="loading || !canGenerate || !messages.some(m => m.role === 'user')"
                     @click="pickSkillFromPanel(p.id, s.id)"
                   >
                     {{ s.blurb }}
@@ -1354,14 +1453,14 @@ onMounted(async () => {
       </div>
 
       <div class="chat" ref="chatBox" @scroll="onScroll">
-        <div v-if="messages.length === 0" class="hero">
+        <div v-if="visibleMessages.length === 0" class="hero">
           <div class="hero-frame" aria-hidden="true">
             <img class="hero-art" src="/personas/gentle/card.png" alt="" width="80" height="80" draggable="false" />
           </div>
           <h2 class="hero-title">我想我们会一直在</h2>
           <p class="hero-sub">先写下来，再点一位朋友。<br />空着点卡片，他们会先自我介绍并请你开口。</p>
         </div>
-        <div v-for="(m, i) in messages" :key="i" :class="['row', m.role]">
+        <div v-for="(m, i) in visibleMessages" :key="m.id || i" :class="['row', m.role]">
           <div class="bubble"
                :style="m.role === 'assistant' && m.persona ? { background: personaColor(m.persona) } : null">
             <div v-if="m.role === 'assistant' && m.persona" class="who">
@@ -1375,19 +1474,19 @@ onMounted(async () => {
               <img class="who-art" :src="avatarSrc" :alt="displayName" width="40" height="40" draggable="false" />
               <span class="who-name">{{ displayName }}</span>
             </div>
-            {{ m.content || '…' }}
+            <div v-if="m.content || m.responseState === 'streaming'">{{ m.content || '…' }}</div>
+            <div v-if="m.responseState === 'cancelled'" class="reply-status">已停止生成</div>
+            <div v-else-if="m.responseState === 'failed'" class="reply-status">生成失败 · {{ m.responseError }}</div>
           </div>
         </div>
       </div>
 
       <form class="composer" @submit.prevent="send">
-        <textarea v-model="input" rows="2" :disabled="loading"
+        <textarea v-model="input" rows="2" :disabled="loading || !canEdit"
                   placeholder="写点真心话(可多段)… Enter 记入日记 · 再点卡片要回复 · Ctrl+Enter 换行"
                   @keydown="onKeydown"></textarea>
-        <button class="send-btn" :disabled="loading" :title="loading ? '思考中' : '发送'">
-          <span v-if="loading">…</span>
-          <span v-else>↑</span>
-        </button>
+        <button v-if="loading" class="send-btn stop-btn" type="button" @click="stopGeneration()">停止生成</button>
+        <button v-else class="send-btn" :disabled="!canEdit" title="发送">↑</button>
       </form>
     </main>
 
@@ -1431,10 +1530,11 @@ onMounted(async () => {
       <div class="float-win-body">
         <!-- 总开关放在记忆面板内 -->
         <label class="mem-switch-row" title="关闭后不写入、不注入；本机/云端已有数据保留">
-          <input type="checkbox" v-model="memoryEnabled" @change="saveMemoryEnabled" />
+          <input type="checkbox" v-model="memoryEnabled" :disabled="!canEditMemory" @change="saveMemoryEnabled" />
           <span>启用跨会话记忆</span>
         </label>
-        <p v-if="!memoryEnabled" class="mem-tip">
+        <p v-if="!canEditMemory" class="mem-tip">拉取云端记忆后即可编辑。</p>
+        <p v-else-if="!memoryEnabled" class="mem-tip">
           开关关闭时：不自动抽申请、不向人格注入记忆。已保存的条目仍保留，可再打开。
         </p>
         <template v-else>
@@ -1470,7 +1570,7 @@ onMounted(async () => {
             <ul v-if="lastMemoryInject.selected && lastMemoryInject.selected.length" class="mem-list">
               <li v-for="(s, i) in lastMemoryInject.selected" :key="i" class="mem-item">
                 <span class="mem-pick-tag" :class="'pick-' + (s.pick || 'all')">{{ pickLabel(s.pick) }}</span>
-                <span class="mem-text">{{ s.text }}</span>
+                <span class="mem-text">{{ s.text ?? '本次请求快照中没有这条记忆的文案' }}</span>
                 <span v-if="s.score != null" class="mem-score">{{ s.score }}</span>
               </li>
             </ul>
@@ -1668,7 +1768,7 @@ onMounted(async () => {
         </div>
         <label class="auth-field">显示名
           <input v-model="draftName" maxlength="24" placeholder="例如：小明"
-                 @keydown.enter.prevent="onSaveProfile" />
+                 @keydown.enter.prevent="saveProfile" />
         </label>
         <div class="profile-avatar-label">选择头像</div>
         <div class="profile-avatar-grid">
@@ -1686,7 +1786,7 @@ onMounted(async () => {
         </div>
         <p v-if="profileError" class="auth-error">{{ profileError }}</p>
         <div class="auth-actions">
-          <button type="button" class="auth-btn primary" :disabled="profileBusy" @click="onSaveProfile">
+          <button type="button" class="auth-btn primary" :disabled="profileBusy" @click="saveProfile">
             {{ profileBusy ? '…' : '保存' }}
           </button>
           <button type="button" class="auth-btn ghost" :disabled="profileBusy" @click="closeProfile">取消</button>
@@ -1730,15 +1830,37 @@ onMounted(async () => {
       <div class="auth-modal" role="dialog" aria-label="导入本机数据">
         <header class="auth-modal-head">
           <strong>导入本机数据？</strong>
-          <button type="button" class="float-win-close" @click="importPromptOpen = false">×</button>
+          <button type="button" class="float-win-close" :disabled="importBusy" @click="importPromptOpen = false">×</button>
         </header>
         <p class="auth-tip">
           检测到本机有游客对话或记忆。可合并到当前账号，或用本机数据覆盖云端，也可跳过。
         </p>
         <div class="auth-actions col">
-          <button type="button" class="auth-btn primary" @click="onImportLocal('merge')">合并导入</button>
-          <button type="button" class="auth-btn" @click="onImportLocal('replace')">覆盖云端</button>
-          <button type="button" class="auth-btn ghost" @click="importPromptOpen = false">跳过</button>
+          <button type="button" class="auth-btn primary" :disabled="importBusy" @click="onImportLocal('merge')">合并导入</button>
+          <button type="button" class="auth-btn" :disabled="importBusy" @click="onImportLocal('replace')">覆盖云端</button>
+          <button type="button" class="auth-btn ghost" :disabled="importBusy" @click="importPromptOpen = false">跳过</button>
+        </div>
+      </div>
+    </div>
+
+    <WorkspaceReview v-if="reviewOpen && needsReview"
+                     :local="workspaceData" :cloud="reviewCloud" :issue="issue"
+                     :busy="reviewBusy || syncing" :error="reviewError" :can-resubmit="canResubmit"
+                     @close="reviewOpen = false" @refresh="openSyncReview" @resolve="resolveSyncReview" />
+
+    <div v-if="draftPickerOpen" class="auth-mask" @click.self="draftPickerOpen = false">
+      <div class="auth-modal" role="dialog" aria-label="恢复本机草稿">
+        <header class="auth-modal-head">
+          <strong>恢复本机草稿</strong>
+          <button type="button" class="float-win-close" aria-label="关闭草稿列表" @click="draftPickerOpen = false">×</button>
+        </header>
+        <p v-if="!draftOptions.length" class="auth-tip">当前账号没有其他页面留下的待同步草稿。</p>
+        <div v-else class="auth-actions col">
+          <button v-for="draft in draftOptions" :key="draft.id" type="button" class="auth-btn"
+                  @click="restoreLocalDraft(draft.id)">
+            恢复 {{ draft.count }} 项改动
+            <template v-if="draft.savedAt">· {{ new Date(draft.savedAt).toLocaleString('zh-CN') }}</template>
+          </button>
         </div>
       </div>
     </div>
@@ -1763,7 +1885,7 @@ onMounted(async () => {
           <ul v-if="lastMemoryInject.selected && lastMemoryInject.selected.length" class="mem-list">
             <li v-for="(s, i) in lastMemoryInject.selected" :key="'mi'+i" class="mem-item">
               <span class="mem-pick-tag" :class="'pick-' + (s.pick || 'all')">{{ pickLabel(s.pick) }}</span>
-              <span class="mem-text">{{ s.text }}</span>
+              <span class="mem-text">{{ s.text ?? '本次请求快照中没有这条记忆的文案' }}</span>
             </li>
           </ul>
           <p v-else class="rag-debug-empty">未注入</p>
@@ -1786,7 +1908,9 @@ onMounted(async () => {
             · 阈值={{ lastRagDebug.threshold }}
             <template v-if="lastRagDebug.persona_id"> · 人格={{ lastRagDebug.persona_id }}</template>
           </p>
-          <pre v-if="lastRagDebug.query" class="rag-debug-pre">query: {{ lastRagDebug.query }}</pre>
+          <pre v-if="lastRagDebug.query" class="rag-debug-pre">模型检索词：{{ lastRagDebug.query }}</pre>
+          <p v-else-if="lastRagDebug.mode === 'tool_call'" class="rag-debug-meta">服务端未返回模型检索词。</p>
+          <pre v-if="lastRagDebug.sentQuery" class="rag-debug-pre">本次发送的用户新话：{{ lastRagDebug.sentQuery }}</pre>
           <p v-if="roundRagHits.length && !pendingRagQuery" class="rag-debug-meta">
             本轮缓存 hits：{{ roundRagHits.length }} 条
             <template v-if="roundRagQuery">
@@ -2742,6 +2866,28 @@ body { background: #c8b89a; }
 }
 .send-btn:hover:not(:disabled) { filter: brightness(1.08); }
 .send-btn:disabled { background: #a09080; border-color: #706050; cursor: not-allowed; }
+.send-btn.stop-btn { width: auto; padding-inline: 12px; font-size: 14px; white-space: nowrap; }
+.save-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 16px;
+  font-size: 13px;
+  color: #604941;
+  background: #fff5e8;
+}
+.save-status [role="status"] { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.save-status button {
+  border: 1px solid #ad8b71;
+  border-radius: 4px;
+  background: #fffaf4;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.legacy-status { margin: 0; padding: 6px 16px; color: #604941; font-size: 12px; }
+.reply-status { margin-top: 6px; font-size: 12px; }
 
 @media (max-width: 1200px) {
   /* 中屏：提示再窄一点 */

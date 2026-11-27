@@ -139,9 +139,9 @@ def select_memory_facts_for_prompt(
                 )
                 used_ids.add(f["id"])
             debug["mode"] = "vector_hybrid"
-        except Exception as e:
+        except Exception:
             # embedding 失败：退回「列表头部」
-            debug["embed_error"] = str(e)
+            debug["embed_error"] = "EMBEDDING_UNAVAILABLE"
             debug["mode"] = "head_fallback"
             for f in facts[:RELATED_TOP_K]:
                 selected.append(

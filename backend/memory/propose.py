@@ -90,15 +90,18 @@ def _parse_json_array(text: str) -> list:
 def _normalize_candidate(obj: Any) -> dict | None:
     if not isinstance(obj, dict):
         return None
-    fact = (obj.get("fact_text") or obj.get("text") or "").strip()
-    if not fact:
+    fact = obj.get("fact_text") or obj.get("text")
+    if not isinstance(fact, str) or not fact.strip():
         return None
+    fact = fact.strip()
     if len(fact) > _FACT_MAX:
         fact = fact[:_FACT_MAX] + "…"
-    quote = (obj.get("source_quote") or obj.get("quote") or "").strip()
+    quote = obj.get("source_quote") or obj.get("quote")
+    quote = quote.strip() if isinstance(quote, str) else ""
     if len(quote) > _QUOTE_MAX:
         quote = quote[:_QUOTE_MAX] + "…"
-    cat = (obj.get("category") or "other").strip() or "other"
+    category = obj.get("category")
+    cat = (category.strip() if isinstance(category, str) else "") or "other"
     try:
         conf = float(obj.get("confidence", 0.7))
     except (TypeError, ValueError):
@@ -121,7 +124,7 @@ def extract_memory_candidates(
 ) -> tuple[list[dict], str]:
     """
     调用模型抽取候选。
-    返回 (candidates, raw_or_error_note)
+    返回 (candidates, extract_note)
     """
     text = (user_text or "").strip()
     if not text:
@@ -129,22 +132,19 @@ def extract_memory_candidates(
     if len(text) > _USER_TEXT_MAX:
         text = text[-_USER_TEXT_MAX:]
 
-    try:
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _EXTRACT_SYSTEM},
-                {
-                    "role": "user",
-                    "content": f"【用户原文】\n{text}\n\n请输出 JSON 数组：",
-                },
-            ],
-            temperature=0.2,
-            # 抽取任务不需要很长
-        )
-        content = (resp.choices[0].message.content or "").strip()
-    except Exception as e:
-        return [], f"模型请求失败: {e}"
+    # 请求异常交给 HTTP 层返回失败，同一段用户原文仍可重试。
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": _EXTRACT_SYSTEM},
+            {
+                "role": "user",
+                "content": f"【用户原文】\n{text}\n\n请输出 JSON 数组：",
+            },
+        ],
+        temperature=0.2,
+    )
+    content = (resp.choices[0].message.content or "").strip()
 
     parsed = _parse_json_array(content)
     out: list[dict] = []

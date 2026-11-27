@@ -51,6 +51,8 @@ def register(body: AuthBody):
         )
     if len(password) < 6:
         raise HTTPException(status_code=400, detail="密码至少 6 位")
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="密码的 UTF-8 编码最长为 72 字节")
 
     uid = "u_" + uuid.uuid4().hex[:16]
     now = int(time.time() * 1000)

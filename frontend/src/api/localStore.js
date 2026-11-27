@@ -1,23 +1,12 @@
-/**
- * localStorage 读写收口（游客态真源）。
- * 账号上线后：登录态走 API repo，此处仅服务游客与 token/key 等本机项。
- */
-
 export const LS = {
   API_KEY: 'rt_api_key',
-  CONVERSATIONS: 'rt_conversations',
-  CURRENT_ID: 'rt_current_id',
   MESSAGES_LEGACY: 'rt_messages',
-  MEMORY_ENABLED: 'rt_memory_enabled',
-  MEMORY_ITEMS: 'rt_memory_items',
   TOKEN: 'rt_token',
-  DISPLAY_NAME: 'rt_display_name',
-  AVATAR_ID: 'rt_avatar_id',
 }
 
-/** 短 id，会话 / memory 共用 */
 export function genId() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+  return globalThis.crypto?.randomUUID?.() ||
+    Date.now().toString(36) + Math.random().toString(36).slice(2, 12)
 }
 
 export function lsGetRaw(key) {
@@ -41,8 +30,9 @@ export function lsSetRaw(key, value) {
 export function lsRemove(key) {
   try {
     localStorage.removeItem(key)
+    return true
   } catch {
-    /* ignore */
+    return false
   }
 }
 
@@ -54,8 +44,4 @@ export function lsGetJson(key, fallback) {
   } catch {
     return fallback
   }
-}
-
-export function lsSetJson(key, value) {
-  return lsSetRaw(key, JSON.stringify(value))
 }

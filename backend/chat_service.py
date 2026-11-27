@@ -9,16 +9,21 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import time
-from typing import Any, Iterator
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
 
-from openai import OpenAI
+import anyio
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from rag import config as rag_config
 from schemas import ChatRequest
 from tools import CHAT_TOOLS, TOOL_NAME_SEARCH, run_search_knowledge
 from tools.rag_search import parse_tool_arguments
+
+logger = logging.getLogger(__name__)
 
 # 设环境变量 RT_CHAT_TIMING=1 时打印分段耗时（排查「回复慢」用，不是 pytest）
 _CHAT_TIMING = os.environ.get("RT_CHAT_TIMING", "").strip() in ("1", "true", "yes")
@@ -91,28 +96,81 @@ def encode_rag_debug_header(info: dict) -> dict[str, str]:
     return {"X-Rag-Debug": base64.b64encode(raw).decode("ascii")}
 
 
-def assistant_message_dict(message) -> dict:
-    """把 SDK 的 assistant 消息（可能含 tool_calls）转成可再次提交的 dict。"""
-    d: dict = {"role": "assistant", "content": message.content or ""}
-    if message.tool_calls:
-        d["tool_calls"] = [
-            {
-                "id": tc.id,
-                "type": "function",
-                "function": {
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments or "{}",
-                },
-            }
-            for tc in message.tool_calls
-        ]
-    return d
+class ChatError(Exception):
+    def __init__(self, code: str, message: str, status: int, retryable: bool):
+        self.status = status
+        self.detail = {"code": code, "message": message, "retryable": retryable}
+        super().__init__(code)
+
+
+def _upstream_error(exc: Exception) -> ChatError:
+    status = exc.status_code if isinstance(exc, APIStatusError) else None
+    code = exc.code if isinstance(exc, APIStatusError) else None
+    if status in (401, 403):
+        return ChatError("API_KEY_REJECTED", "模型拒绝了当前 API key。", status, False)
+    if status == 404 or code == "model_not_found":
+        return ChatError("MODEL_NOT_FOUND", "模型不存在或当前账号无权使用。", 404, False)
+    if status == 429:
+        return ChatError("RATE_LIMITED", "模型请求过于频繁，请稍后重试。", 429, True)
+    if status in (408, 504) or isinstance(exc, APITimeoutError):
+        return ChatError("UPSTREAM_TIMEOUT", "模型响应超时，请重试。", 504, True)
+    if status in (400, 422):
+        return ChatError("INVALID_REQUEST", "模型服务拒绝了请求参数。", status, False)
+    if (status is not None and status >= 500) or isinstance(exc, APIConnectionError):
+        return ChatError("UPSTREAM_UNAVAILABLE", "模型服务暂不可用，请重试。", 503 if status == 503 else 502, True)
+    return ChatError("GENERATION_FAILED", "模型生成失败，请重试。", 502, True)
+
+
+def empty_response() -> ChatError:
+    return ChatError("EMPTY_RESPONSE", "模型没有返回可展示的回复，请重试。", 502, True)
+
+
+def _check_finish(choice) -> str | None:
+    reason = choice.finish_reason
+    if reason == "length":
+        raise ChatError("OUTPUT_LIMIT_REACHED", "回复达到模型输出上限，请缩短上下文后重试。", 502, False)
+    if reason not in (None, "stop", "tool_calls"):
+        raise ChatError("GENERATION_FAILED", "模型未能完成回复。", 502, False)
+    return reason
+
+
+def _require_completion(reason: str | None) -> None:
+    if reason is None:
+        raise ChatError("GENERATION_FAILED", "模型连接提前结束，请重试。", 502, True)
+
+
+@asynccontextmanager
+async def _open_stream(client: AsyncOpenAI, model: str, messages: list[dict], **options):
+    try:
+        stream = await client.chat.completions.create(
+            model=model, messages=messages, stream=True, temperature=0.7, **options,
+        )
+    except Exception as exc:
+        raise _upstream_error(exc) from None
+
+    try:
+        yield stream
+    finally:
+        with anyio.CancelScope(shield=True):
+            try:
+                await stream.close()
+            except Exception:
+                logger.warning("Failed to close model stream")
+
+
+async def _choices(stream) -> AsyncIterator:
+    try:
+        async for chunk in stream:
+            if chunk.choices:
+                yield chunk.choices[0]
+    except Exception as exc:
+        raise _upstream_error(exc) from None
 
 
 def _empty_debug() -> dict:
     return {
         "skipped": True,
-        "reason": "",
+        "reason": "模型未调用 search_knowledge，直接以人格流式回复",
         "query": "",
         "mode": "no_tool",
         "top_k": rag_config.TOP_K,
@@ -125,257 +183,112 @@ def _empty_debug() -> dict:
 
 def _accumulate_tool_delta(tool_acc: dict[int, dict], tool_calls_delta) -> None:
     for tc in tool_calls_delta:
-        idx = tc.index if getattr(tc, "index", None) is not None else 0
-        slot = tool_acc.setdefault(
-            idx, {"id": "", "name": "", "arguments": ""}
-        )
+        idx = tc.index if tc.index is not None else 0
+        slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
         if tc.id:
             slot["id"] = tc.id
-        fn = getattr(tc, "function", None)
-        if fn is not None:
-            if fn.name:
-                slot["name"] = (slot["name"] or "") + fn.name
-            if fn.arguments:
-                slot["arguments"] = (slot["arguments"] or "") + fn.arguments
+        if tc.function:
+            slot["name"] += tc.function.name or ""
+            slot["arguments"] += tc.function.arguments or ""
 
 
 def _tool_calls_list(tool_acc: dict[int, dict]) -> list[dict]:
-    out = []
-    for idx in sorted(tool_acc.keys()):
-        slot = tool_acc[idx]
-        out.append(
-            {
-                "id": slot["id"] or f"call_{idx}",
-                "type": "function",
-                "function": {
-                    "name": slot["name"] or TOOL_NAME_SEARCH,
-                    "arguments": slot["arguments"] or "{}",
-                },
-            }
-        )
-    return out
+    return [
+        {
+            "id": slot["id"] or f"call_{idx}",
+            "type": "function",
+            "function": {
+                "name": slot["name"] or TOOL_NAME_SEARCH,
+                "arguments": slot["arguments"] or "{}",
+            },
+        }
+        for idx, slot in sorted(tool_acc.items())
+    ]
 
 
-def _iter_stream_text(stream) -> Iterator[str]:
-    for chunk in stream:
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta
-        if delta and delta.content:
+async def _stream_text(choices: AsyncIterator, first=None, leading: str = "") -> AsyncIterator[str]:
+    choice = first if first is not None else await anext(choices, None)
+    if choice is None:
+        raise empty_response()
+    if leading:
+        yield leading
+    while choice is not None:
+        delta = choice.delta
+        if delta and delta.content and not delta.tool_calls:
             yield delta.content
+        reason = _check_finish(choice)
+        if reason == "stop":
+            return
+        if reason == "tool_calls":
+            raise ChatError("GENERATION_FAILED", "模型未能完成回复。", 502, True)
+        choice = await anext(choices, None)
+    _require_completion(None)
 
 
-def run_chat_with_optional_tools(
-    client: OpenAI,
-    model: str,
-    messages: list[dict],
-) -> tuple[Iterator[str], dict]:
-    """
-    Function calling 一轮（最多 search）+ **正文真流式**。
+async def _append_tool_results(messages: list[dict], calls: list[dict], debug: dict) -> None:
+    messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+    hits = []
+    used_search = False
+    reason = "模型没有提供可用的知识库查询，已继续生成回复"
+    for call in calls:
+        function = call["function"]
+        content = "（本轮仅执行一次 search_knowledge，此调用已跳过。）"
+        if not used_search and function["name"] == TOOL_NAME_SEARCH:
+            args = parse_tool_arguments(function["arguments"])
+            query = args.get("query")
+            if isinstance(query, str) and query.strip():
+                used_search = True
+                try:
+                    content, hits = await anyio.to_thread.run_sync(
+                        run_search_knowledge, query.strip()[:_RAG_QUERY_MAX_CHARS],
+                        abandon_on_cancel=True,
+                    )
+                    reason = f"知识库检索命中 {len(hits)} 条，已继续生成回复"
+                except Exception:
+                    content = "（知识库暂不可用，请直接按人格回复。）"
+                    reason = "知识库暂不可用，已继续生成回复"
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+    debug.update(
+        hits=hits, hit_count=len(hits), mode="tool_call",
+        skipped=not hits, injected=bool(hits), reason=reason,
+    )
 
-    返回 (token_iterator, rag_debug)：
-      - 无 tool：首轮 stream=True，边生成边 yield（恢复流式体感）
-      - 有 tool：收完首轮 tool_calls（不向用户吐字）→ 本地 search
-        → 第二轮 stream=True 再 yield
 
-    注意：HTTP 响应头在开流前固定，tool 路径的 hits 会在**开第二轮之前**写进 debug，
-    因此 headers 仍能带上 X-Rag-Debug.hits。
-    """
+@asynccontextmanager
+async def run_chat_with_optional_tools(
+    client: AsyncOpenAI, model: str, messages: list[dict],
+) -> AsyncIterator[tuple[AsyncIterator[str], dict]]:
+    """Open the visible reply after either the direct path or one tool round."""
     debug = _empty_debug()
-    t0 = time.perf_counter()
-    msgs = list(messages)
-
-    try:
-        first_stream = client.chat.completions.create(
-            model=model,
-            messages=msgs,
-            tools=CHAT_TOOLS,
-            tool_choice="auto",
-            temperature=0.7,
-            stream=True,
-        )
-    except Exception as e:
-        err_msg = str(e)
-        debug["mode"] = "tool_error"
-        debug["reason"] = f"首次补全失败: {err_msg}"
-
-        def _err() -> Iterator[str]:
-            yield f"\n\n[出错了:{err_msg}]"
-
-        return _err(), debug
-
+    started = time.perf_counter()
     tool_acc: dict[int, dict] = {}
-    first_content: list[str] = []
-    stream_iter = iter(first_stream)
-    mode: str | None = None  # "content" | "tools"
-
-    # 先读到能判定模式的 delta
-    try:
-        for chunk in stream_iter:
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if not delta:
-                continue
-            if delta.tool_calls:
-                mode = "tools"
-                _accumulate_tool_delta(tool_acc, delta.tool_calls)
-                continue
-            if delta.content:
-                if tool_acc:
-                    # 极少：已有 tool 仍带 content → 忽略正文
-                    continue
-                mode = "content"
-                first_content.append(delta.content)
-                break
-    except Exception as e:
-        err_msg = str(e)
-        debug["mode"] = "tool_error"
-        debug["reason"] = f"首轮流式读取失败: {err_msg}"
-
-        def _err2() -> Iterator[str]:
-            yield f"\n\n[出错了:{err_msg}]"
-
-        return _err2(), debug
-
-    # —— 纯正文：把已缓冲的字 + 后续 chunk 流式吐出 ——
-    if mode == "content" or (mode is None and not tool_acc and first_content):
-
-        def gen_content() -> Iterator[str]:
-            for p in first_content:
-                yield p
-            try:
-                for chunk in stream_iter:
-                    if not chunk.choices:
-                        continue
-                    d = chunk.choices[0].delta
-                    if d and d.tool_calls:
-                        # 异常路径：正文中途又 tool → 忽略 tool，继续若有 content
-                        continue
-                    if d and d.content:
-                        yield d.content
-            except Exception as e:
-                yield f"\n\n[出错了:{e}]"
-
-        debug["skipped"] = True
-        debug["mode"] = "no_tool"
-        debug["reason"] = "模型未调用 search_knowledge，直接以人格流式回复"
-        _tlog("path=no_tool true streaming", t0)
-        return gen_content(), debug
-
-    # —— tool 路径：先抽干首轮剩余 delta（补全 arguments）——
-    if mode == "tools" or tool_acc:
-        try:
-            for chunk in stream_iter:
-                if not chunk.choices:
-                    continue
-                delta = chunk.choices[0].delta
+    async with _open_stream(client, model, messages, tools=CHAT_TOOLS, tool_choice="auto") as stream:
+        async with aclosing(_choices(stream)) as choices:
+            reason = None
+            leading = []
+            async for choice in choices:
+                delta = choice.delta
                 if delta and delta.tool_calls:
                     _accumulate_tool_delta(tool_acc, delta.tool_calls)
-        except Exception as e:
-            err_msg = str(e)
-            debug["mode"] = "tool_error"
-            debug["reason"] = f"收 tool_calls 失败: {err_msg}"
+                elif delta and delta.content and not tool_acc:
+                    if delta.content.strip():
+                        _tlog("direct stream ready", started)
+                        async with aclosing(_stream_text(choices, choice, "".join(leading))) as tokens:
+                            yield tokens, debug
+                        return
+                    leading.append(delta.content)
+                reason = _check_finish(choice)
+                if reason is not None:
+                    break
 
-            def _err3() -> Iterator[str]:
-                yield f"\n\n[出错了:{err_msg}]"
+            if not tool_acc:
+                raise empty_response()
+            _require_completion(reason)
 
-            return _err3(), debug
-
-        t1 = _tlog("1st_stream tools-only complete", t0)
-        tool_list = _tool_calls_list(tool_acc)
-        msgs.append(
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": tool_list,
-            }
-        )
-
-        collected_hits: list[dict] = []
-        used_query = ""
-        t_search0 = time.perf_counter()
-        for tc in tool_list:
-            name = tc["function"]["name"]
-            args = parse_tool_arguments(tc["function"]["arguments"])
-            if name == TOOL_NAME_SEARCH:
-                used_query = (args.get("query") or "").strip()
-                content, hits = run_search_knowledge(used_query)
-                collected_hits.extend(hits)
-                msgs.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": content,
-                    }
-                )
-            else:
-                msgs.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": f"（未知工具 {name}，已忽略）",
-                    }
-                )
-        t2 = _tlog("tool_search_local", t_search0)
-
-        debug["query"] = used_query
-        debug["hits"] = collected_hits
-        debug["hit_count"] = len(collected_hits)
-        debug["mode"] = "tool_call"
-        debug["skipped"] = len(collected_hits) == 0
-        debug["injected"] = len(collected_hits) > 0
-        debug["reason"] = (
-            f"模型调用了 search_knowledge(query={used_query!r})，"
-            f"命中 {len(collected_hits)} 条；二次流式生成回复"
-        )
-        debug["timing_ms"] = {
-            "first_tools_ms": round((t1 - t0) * 1000),
-            "search_ms": round((t2 - t_search0) * 1000),
-        }
-
-        try:
-            second = client.chat.completions.create(
-                model=model,
-                messages=msgs,
-                temperature=0.7,
-                stream=True,
-                tool_choice="none",
-            )
-        except TypeError:
-            second = client.chat.completions.create(
-                model=model,
-                messages=msgs,
-                temperature=0.7,
-                stream=True,
-            )
-        except Exception as e:
-            err_msg = str(e)
-            debug["mode"] = "tool_error"
-            debug["reason"] = f"二次流式失败: {err_msg}"
-
-            def _err4() -> Iterator[str]:
-                yield f"\n\n[出错了:{err_msg}]"
-
-            return _err4(), debug
-
-        _tlog("2nd_stream opened", t0)
-
-        def gen_after_tools() -> Iterator[str]:
-            try:
-                yield from _iter_stream_text(second)
-            except Exception as e:
-                yield f"\n\n[出错了:{e}]"
-
-        return gen_after_tools(), debug
-
-    # 空输出
-    debug["mode"] = "no_tool"
-    debug["reason"] = "模型无正文也无 tool_calls"
-    debug["skipped"] = True
-
-    def _empty() -> Iterator[str]:
-        if False:
-            yield ""
-
-    return _empty(), debug
+    messages = list(messages)
+    await _append_tool_results(messages, _tool_calls_list(tool_acc), debug)
+    async with _open_stream(client, model, messages) as stream:
+        async with aclosing(_choices(stream)) as choices:
+            async with aclosing(_stream_text(choices)) as tokens:
+                _tlog("tool reply stream ready", started)
+                yield tokens, debug

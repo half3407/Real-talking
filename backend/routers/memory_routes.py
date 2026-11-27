@@ -1,21 +1,24 @@
 # -*- coding: utf-8 -*-
 """Memory HTTP：propose（及以后 /api/me/memory）。"""
 
-from fastapi import APIRouter
-from openai import OpenAI
+import logging
+
+from fastapi import APIRouter, HTTPException, Response
 
 from memory import (
     build_prompt_to_user,
     extract_memory_candidates,
     filter_candidates,
 )
+from model_client import ModelURLNotAllowed, new_model_client
 from schemas import MemoryProposeRequest
 
 router = APIRouter(tags=["memory"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/api/memory/propose")
-def memory_propose(req: MemoryProposeRequest):
+def memory_propose(req: MemoryProposeRequest, response: Response):
     """
     生成本段记忆申请：
       1) 总开关关闭 → 空结果
@@ -24,6 +27,7 @@ def memory_propose(req: MemoryProposeRequest):
       4) 模板 prompt_to_user
     服务端不写盘。
     """
+    response.headers["Cache-Control"] = "no-store"
     if not req.memory_enabled:
         return {
             "ok": True,
@@ -45,13 +49,27 @@ def memory_propose(req: MemoryProposeRequest):
             "extract_note": "",
         }
 
-    client = OpenAI(api_key=req.api_key, base_url=req.base_url)
-    raw_candidates, extract_note = extract_memory_candidates(
-        client, req.model, user_text
-    )
+    if not req.api_key.strip() or not req.model.strip():
+        raise HTTPException(400, {
+            "code": "INVALID_REQUEST", "message": "请提供 API key 和模型。", "retryable": False,
+        })
+    try:
+        with new_model_client(req.api_key, req.base_url) as client:
+            raw_candidates, extract_note = extract_memory_candidates(client, req.model, user_text)
+    except ModelURLNotAllowed:
+        raise HTTPException(400, {
+            "code": "INVALID_REQUEST", "message": "此模型服务地址未开放。", "retryable": False,
+        }) from None
+    except Exception:
+        logger.error("Memory extraction client failed")
+        raise HTTPException(502, {
+            "code": "UPSTREAM_UNAVAILABLE", "message": "记忆提取暂不可用，请重试。", "retryable": True,
+        }) from None
 
-    existing = [e.model_dump() for e in req.existing]
-    proposed_raw, dropped = filter_candidates(raw_candidates, existing)
+    proposed_raw, dropped = [], []
+    if raw_candidates:
+        existing = [e.model_dump() for e in req.existing]
+        proposed_raw, dropped = filter_candidates(raw_candidates, existing)
 
     proposed = []
     for c in proposed_raw:

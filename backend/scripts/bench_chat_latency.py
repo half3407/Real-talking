@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import sys
 import time
@@ -99,19 +100,18 @@ chat 路径 run_chat_with_optional_tools（2026-08 起）：
     )
 
 
-def bench_live(model: str, persona_id: str, base_url: str) -> None:
+async def bench_live(model: str, persona_id: str, base_url: str) -> None:
     """真请求：测 TTFB 与总耗时。"""
-    from openai import OpenAI
     from personas_data import PERSONAS, BASE_RULES, ROUNDTABLE_HINT
     from skills import skills_for_persona
-    from chat_service import TOOL_USAGE_HINT, run_chat_with_optional_tools
+    from chat_service import ChatError, TOOL_USAGE_HINT, run_chat_with_optional_tools
+    from model_client import ModelURLNotAllowed, new_async_model_client
 
     key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not key:
         print("未设置 DEEPSEEK_API_KEY / OPENAI_API_KEY，跳过 --live")
         return
 
-    client = OpenAI(api_key=key, base_url=base_url)
     persona = PERSONAS.get(persona_id, PERSONAS["gentle"])
     system = (
         persona["prompt"]
@@ -135,30 +135,30 @@ def bench_live(model: str, persona_id: str, base_url: str) -> None:
 
     print(f"=== 线上计时 model={model} persona={persona_id} ===\n")
     t0 = time.perf_counter()
-    token_iter, debug = run_chat_with_optional_tools(client, model, messages)
-    t_open = time.perf_counter()
-    print(f"run_chat 返回迭代器: {(t_open - t0)*1000:.0f} ms")
-    print(f"rag mode={debug.get('mode')} reason={debug.get('reason')}")
-
-    n = 0
+    n = size = 0
     t_first = None
-    chunks: list[str] = []
-    for piece in token_iter:
-        if not piece:
-            continue
-        if t_first is None:
-            t_first = time.perf_counter()
-        chunks.append(piece)
-        n += 1
+    try:
+        async with new_async_model_client(key, base_url) as client:
+            async with run_chat_with_optional_tools(client, model, messages) as (tokens, debug):
+                print(f"rag mode={debug['mode']} reason={debug['reason']}")
+                async for piece in tokens:
+                    if t_first is None:
+                        t_first = time.perf_counter()
+                    size += len(piece)
+                    n += 1
+    except ModelURLNotAllowed:
+        print("此模型服务地址未开放。")
+        return
+    except ChatError as exc:
+        print(exc.detail["message"])
+        return
     t_end = time.perf_counter()
-    text = "".join(chunks)
-    print(f"正文 {len(text)} 字，yield 次数≈{n}")
+    print(f"正文 {size} 字，yield 次数≈{n}")
     if t_first:
         print(f"TTFB（首字）: {(t_first - t0)*1000:.0f} ms")
     print(f"total: {(t_end - t0)*1000:.0f} ms")
-    if n <= 1 and len(text) > 40:
+    if n <= 1 and size > 40:
         print("⚠ yield 次数很少：可能仍未真流式（或模型一次吐完）")
-    print(f"预览: {text[:120]!r}…")
 
 
 def main() -> None:
@@ -172,7 +172,7 @@ def main() -> None:
     bench_local()
     if args.live:
         print()
-        bench_live(args.model, args.persona, args.base_url)
+        asyncio.run(bench_live(args.model, args.persona, args.base_url))
 
 
 if __name__ == "__main__":

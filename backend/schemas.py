@@ -1,7 +1,54 @@
 # -*- coding: utf-8 -*-
 """API 请求/响应模型。"""
 
-from pydantic import BaseModel
+from typing import Annotated, Literal
+
+from pydantic import AliasChoices, BaseModel, Field, FiniteFloat, StringConstraints
+
+
+WorkspaceID = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Timestamp = Annotated[int, Field(ge=0, le=2**63 - 1)]
+
+
+class ConversationBody(BaseModel):
+    id: WorkspaceID
+    title: str | None = ""
+    messages: list[dict] = Field(default_factory=list)
+    updatedAt: Timestamp | None = Field(
+        default=None, validation_alias=AliasChoices("updatedAt", "updated_at")
+    )
+    createdAt: Timestamp | None = Field(
+        default=None, validation_alias=AliasChoices("createdAt", "created_at")
+    )
+
+
+class MemoryItemBody(BaseModel):
+    id: WorkspaceID
+    status: Literal["active", "pending", "archived", "rejected"] | None = None
+    fact_text: str | None = ""
+    source_quote: str | None = ""
+    prompt_to_user: str | None = ""
+    category: str | None = ""
+    confidence: FiniteFloat | None = None
+    origin: str | None = "manual"
+    action_hint: str | None = "new"
+    related_id: str | None = None
+    segment_hash: str | None = None
+    created_at: Timestamp | None = None
+    updated_at: Timestamp | None = None
+    resolved_at: Timestamp | None = None
+
+
+class MemoryPutBody(BaseModel):
+    memory_enabled: bool | None = None
+    items: list[MemoryItemBody] = Field(default_factory=list)
+
+
+class ImportBody(BaseModel):
+    conversations: list[ConversationBody] = Field(default_factory=list)
+    memory_items: list[MemoryItemBody] = Field(default_factory=list)
+    memory_enabled: bool | None = None
+    mode: str = "merge"
 
 class Message(BaseModel):
     role: str          # "user" 或 "assistant"
@@ -46,6 +93,7 @@ class ChatRequest(BaseModel):
     # 空列表 = 本轮不挂 skill（点卡随便聊）；非空 = 只挂白名单内 id
     # 未传字段时默认 []（不再「点谁自动全挂」）
     skill_ids: list[str] = []
+    stream_protocol: Literal["text-v1", "sse-v1"] = "text-v1"
 
 
 class MemoryExistingItem(BaseModel):
@@ -62,8 +110,8 @@ class MemoryProposeRequest(BaseModel):
     独立抽取请求：不走人格圆桌；结果不落盘，由前端写入申请单。
     """
     api_key: str
-    base_url: str = "https://api.deepseek.com/v1"
-    model: str = "deepseek-v4-flash"
+    base_url: str = "https://api.deepseek.com"
+    model: str = "deepseek-flash"
     user_text: str = ""  # 本段用户原话（如 userTextSinceLastAssistant）
     segment_hash: str = ""  # 幂等用，原样回传
     memory_enabled: bool = False

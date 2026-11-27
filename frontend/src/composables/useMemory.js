@@ -1,13 +1,11 @@
 /**
- * Memory 状态与操作（Phase 0：localMemoryRepo）。
+ * Memory 状态与操作。
  * propose 依赖外部提供的 apiKey / model / getUserText。
  */
 
 import { ref, computed } from 'vue'
 import { genId } from '../api/localStore.js'
-import { apiFetch } from '../api/client.js'
-import * as localMemoryRepo from '../repos/localMemoryRepo.js'
-import * as apiMemoryRepo from '../repos/apiMemoryRepo.js'
+import { apiFetch, readApiError } from '../api/client.js'
 
 const MEMORY_FACT_MAX_CHARS = 120
 /** 上传池上限；后端再筛选 */
@@ -69,11 +67,20 @@ export function makeMemoryItem({
 }
 
 /**
- * @param {{ getApiKey: () => string, getBaseUrl: () => string, getModel: () => string, getUserText: () => string, isBusy?: () => boolean }} deps
+ * @param {{ getApiKey: () => string, getBaseUrl: () => string, getModel: () => string, getUserText: () => string }} deps
  */
-export function useMemory(deps) {
-  const memoryEnabled = ref(localMemoryRepo.loadEnabled())
-  const memoryItems = ref([])
+export function useMemory(workspace, deps) {
+  const { data, scope, canEditMemory, commit } = workspace
+  const memoryEnabled = computed({
+    get: () => data.value.memory.memory_enabled,
+    set: (enabled) => {
+      if (canEditMemory.value) data.value.memory.memory_enabled = enabled
+    },
+  })
+  const memoryItems = computed({
+    get: () => data.value.memory.items,
+    set: (items) => { data.value.memory.items = items },
+  })
   const memFloatOpen = ref(false)
   const memoryTab = ref('active')
   const memoryDraft = ref('')
@@ -84,8 +91,7 @@ export function useMemory(deps) {
   const lastProposeDebug = ref(null)
   /** 本段已自动/手动 propose 过的 segment_hash，避免连点多卡重复烧 token */
   const lastProposedSegHash = ref('')
-  /** 登录后 true：全量 PUT /api/me/memory */
-  const cloudSync = ref(false)
+  let proposalRequest
 
   const activeMemoryItems = computed(() =>
     memoryItems.value.filter((m) => m.status === 'active')
@@ -111,48 +117,31 @@ export function useMemory(deps) {
   const pendingMemoryCount = computed(() => pendingMemoryItems.value.length)
   const rejectedMemoryCount = computed(() => rejectedMemoryItems.value.length)
 
-  function setCloudSync(on) {
-    cloudSync.value = !!on
-  }
-
   function persistMemoryItems() {
-    // 本机缓存（游客真源 / 登录备份）
-    localMemoryRepo.saveItems(memoryItems.value)
-    localMemoryRepo.saveEnabled(memoryEnabled.value)
-    if (cloudSync.value) {
-      apiMemoryRepo
-        .saveAll({
-          memory_enabled: memoryEnabled.value,
-          items: memoryItems.value,
-        })
-        .catch((e) => console.warn('[memory] 云同步失败', e))
-    }
-  }
-
-  function loadMemoryItems() {
-    memoryItems.value = localMemoryRepo.loadItems()
-    memoryEnabled.value = localMemoryRepo.loadEnabled()
+    commit({ kind: 'memory' })
   }
 
   function saveMemoryEnabled() {
-    localMemoryRepo.saveEnabled(memoryEnabled.value)
+    if (!canEditMemory.value) return
     if (memoryEnabled.value) memFloatOpen.value = true
+    else cancelProposal()
     persistMemoryItems()
   }
 
-  /** 登录后用云端数据覆盖 */
-  function hydrateFromCloud({ items, memory_enabled }) {
-    memoryItems.value = Array.isArray(items) ? items : []
-    if (typeof memory_enabled === 'boolean') {
-      memoryEnabled.value = memory_enabled
-    }
-    localMemoryRepo.saveItems(memoryItems.value)
-    localMemoryRepo.saveEnabled(memoryEnabled.value)
+  function cancelProposal() {
+    proposalRequest?.abort()
+    proposalRequest = undefined
+    memoryProposing.value = false
   }
 
-  function hydrateGuestFromLocal() {
-    setCloudSync(false)
-    loadMemoryItems()
+  function resetMemoryPanel() {
+    cancelProposal()
+    memFloatOpen.value = false
+    memoryTab.value = 'active'
+    clearMemoryDraft()
+    cancelEditMemory()
+    lastProposedSegHash.value = ''
+    lastProposeDebug.value = null
   }
 
   function memoryFactsForChat() {
@@ -378,6 +367,8 @@ export function useMemory(deps) {
   async function proposeMemoriesFromSegment(options = {}) {
     const silent = !!options.silent
     const force = !!options.force
+    const session = scope.value
+    if (!canEditMemory.value) return { ok: false, reason: 'unavailable' }
 
     if (!memoryEnabled.value) {
       if (!silent) alert('请先打开顶部「记忆」总开关')
@@ -407,22 +398,20 @@ export function useMemory(deps) {
     if (silent && !force && lastProposedSegHash.value === segHash) {
       return { ok: true, reason: 'already_proposed', proposed_n: 0 }
     }
-    // 手动点按钮时若正在聊，仍允许抽；自动时也不因 loading 挡住
     if (memoryProposing.value) {
       return { ok: false, reason: 'busy' }
     }
-    if (!silent && deps.isBusy?.()) {
-      // 手动：聊天进行中可提示，仍允许并行抽取
-    }
 
+    const request = new AbortController()
+    proposalRequest = request
+    const isCurrent = () => scope.value === session && proposalRequest === request
     memoryProposing.value = true
     lastProposeDebug.value = null
-    memoryItems.value = memoryItems.value.filter(
-      (m) => !(m.status === 'pending' && m.segment_hash === segHash)
-    )
     try {
       const res = await apiFetch('/api/memory/propose', {
         method: 'POST',
+        token: session.token,
+        signal: request.signal,
         json: {
           api_key: apiKey,
           base_url: baseUrl,
@@ -438,8 +427,9 @@ export function useMemory(deps) {
           })),
         },
       })
-      if (!res.ok) throw new Error('后端返回 ' + res.status)
+      if (!res.ok) throw await readApiError(res)
       const data = await res.json()
+      if (!isCurrent() || !memoryEnabled.value) return { ok: false, reason: 'cancelled' }
 
       lastProposedSegHash.value = segHash
       const incoming = data.proposed || []
@@ -465,7 +455,6 @@ export function useMemory(deps) {
           memoryTab.value = 'pending'
           memFloatOpen.value = true
         }
-        persistMemoryItems()
         return { ok: true, proposed_n: 0 }
       }
 
@@ -483,13 +472,17 @@ export function useMemory(deps) {
           prompt_to_user: p.prompt_to_user || '',
         })
       )
-      memoryItems.value = [...nowItems, ...memoryItems.value]
+      memoryItems.value = [
+        ...nowItems,
+        ...memoryItems.value.filter((item) => !(item.status === 'pending' && item.segment_hash === segHash)),
+      ]
       memoryTab.value = 'pending'
       // 有新申请：打开记忆窗角标可见；自动也打开方便确认
       memFloatOpen.value = true
       persistMemoryItems()
       return { ok: true, proposed_n: nowItems.length }
     } catch (e) {
+      if (!isCurrent()) return { ok: false, reason: 'cancelled' }
       lastProposeDebug.value = {
         reason: '请求失败: ' + (e.message || e),
         extract_note: '',
@@ -497,11 +490,13 @@ export function useMemory(deps) {
         dropped: [],
         auto: silent,
       }
-      persistMemoryItems()
       if (!silent) alert('生成申请失败：' + (e.message || e))
       return { ok: false, reason: String(e.message || e) }
     } finally {
-      memoryProposing.value = false
+      if (isCurrent()) {
+        proposalRequest = undefined
+        memoryProposing.value = false
+      }
     }
   }
 
@@ -524,9 +519,6 @@ export function useMemory(deps) {
     rejectedMemoryItems,
     pendingMemoryCount,
     rejectedMemoryCount,
-    cloudSync,
-    setCloudSync,
-    loadMemoryItems,
     saveMemoryEnabled,
     memoryFactsForChat,
     addMemoryActive,
@@ -546,7 +538,7 @@ export function useMemory(deps) {
     toggleMemFloat,
     proposeMemoriesFromSegment,
     persistMemoryItems,
-    hydrateFromCloud,
-    hydrateGuestFromLocal,
+    cancelProposal,
+    resetMemoryPanel,
   }
 }

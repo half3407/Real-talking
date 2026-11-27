@@ -25,12 +25,19 @@ class _FakeEmb:
 
 def setup_function():
     vec_mod.invalidate()
-    # 测试不落盘：指到临时路径
-    import tempfile
 
-    vec_mod._DISK_PATH = tempfile.mktemp(prefix="mem_vec_", suffix=".json")
-    vec_mod._disk_loaded = False
-    vec_mod._cache.clear()
+
+def test_legacy_cache_is_untouched_and_entries_expire(tmp_path, monkeypatch):
+    legacy = tmp_path / "memory_vec_cache.json"
+    legacy.write_text("simulated-private-text", encoding="utf-8")
+    monkeypatch.setenv("RT_MEMORY_VEC_CACHE", str(legacy))
+    monkeypatch.setattr(vec_mod, "monotonic", lambda: 100)
+    vec_mod.get_or_encode_fact_vectors([{"id": "m1", "text": "test fact"}], _FakeEmb())
+    assert vec_mod.cache_stats()["entries"] == 1
+    monkeypatch.setattr(vec_mod, "monotonic", lambda: 401)
+    assert vec_mod.cache_stats()["entries"] == 0
+    assert legacy.read_text(encoding="utf-8") == "simulated-private-text"
+    assert list(tmp_path.iterdir()) == [legacy]
 
 
 def test_cache_hit_skips_reencode():

@@ -90,19 +90,28 @@ python scripts/seed_rag.py
 
 ```powershell
 # 账号依赖已包含在 requirements.txt
-# 生产请设置环境变量 AUTH_SECRET（足够长的随机串）
+# 想在本地服务重启后保留登录，可设置 AUTH_SECRET
+$env:AUTH_SECRET = python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 ## Docker
 
-仓库里的 Dockerfile 固定轻量依赖（`requirements-space.txt`），给 Hugging Face Space 用：圆桌可聊，不含本地 RAG。
+Docker 镜像使用轻量依赖（`requirements-space.txt`）和生产配置，可部署到 Hugging Face Space。圆桌聊天可用，本地知识库检索会降级。Space 部署需将 `AUTH_SECRET` 设置为仓库的 Secret。
 
 ```powershell
+$env:AUTH_SECRET = python -c "import secrets; print(secrets.token_urlsafe(48))"
 docker build -t real-talking .
-docker run -p 7860:7860 -e AUTH_SECRET=please-change-me real-talking
+docker run -p 7860:7860 -e AUTH_SECRET -v real-talking-data:/app/data real-talking
 ```
 
-打开 http://localhost:7860 。
+打开 http://localhost:7860。账号数据库保存在 Docker 数据卷中。已有部署升级前可备份 SQLite 数据，并保留部署原有的有效密钥，以便继续使用已签发的登录令牌。
+
+### 后端环境配置
+
+- 直接运行 Uvicorn 时默认使用 `RT_ENV=development`。未配置 `AUTH_SECRET` 时，进程启动会生成临时密钥，服务重启后需要重新登录。
+- 对外部署时使用 `RT_ENV=production`，Docker 已启用该配置。启动要求至少 32 字节的随机 `AUTH_SECRET`，并拒绝旧的固定开发密钥。多个进程或实例应共用部署密钥。
+- 聊天和记忆提取默认可以访问 `https://api.deepseek.com` 和 `https://api.deepseek.com/v1`。通过逗号分隔的 `RT_MODEL_BASE_URLS` 添加可信模型服务的完整 base URL，例如 `https://api.openai.com/v1`。生产配置要求 HTTPS。开发时可以显式添加本地地址，例如 `http://127.0.0.1:11434/v1`。后端不会跟随模型服务的重定向。
+- 记忆向量只临时保存在进程内。以前的 `backend/data/memory_vec_cache.json`、同名 `.tmp` 或旧的 `RT_MEMORY_VEC_CACHE` 路径由部署者按需清理。新版不读取这些文件，`backend/data/` 中的运行数据不会进入新镜像。升级前构建的旧镜像需要单独检查。
 
 ## 测试
 

@@ -51,11 +51,8 @@ def run_search_knowledge(query: str) -> tuple[str, list[dict]]:
     if not q:
         return "（search_knowledge：query 为空，未检索）", []
 
-    try:
-        init_rag()
-        hits = rag_search(q)
-    except Exception as e:
-        return f"（search_knowledge 失败：{e}）", []
+    init_rag()
+    hits = rag_search(q)
 
     if not hits:
         return (
@@ -83,6 +80,7 @@ def parse_tool_arguments(arguments: str | dict) -> dict:
     if isinstance(arguments, dict):
         return arguments
     try:
-        return json.loads(arguments or "{}")
+        parsed = json.loads(arguments or "{}")
     except json.JSONDecodeError:
         return {"query": str(arguments or "")}
+    return parsed if isinstance(parsed, dict) else {}

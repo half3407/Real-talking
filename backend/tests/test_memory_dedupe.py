@@ -135,11 +135,6 @@ class _TopicEmb:
 
 def setup_function():
     vec_mod.invalidate()
-    import tempfile
-
-    vec_mod._DISK_PATH = tempfile.mktemp(prefix="m4vec_", suffix=".json")
-    vec_mod._disk_loaded = False
-    vec_mod._cache.clear()
 
 
 def test_vector_catches_paraphrase_dup():

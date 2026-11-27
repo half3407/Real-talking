@@ -1,25 +1,17 @@
 /**
  * HTTP 封装：统一 JSON fetch。
- * Phase 1：自动附加 Authorization: Bearer <token>
+ * 调用者传入发起请求时的 token。空 token 表示游客。
  */
-
-import { LS, lsGetRaw } from './localStore.js'
-
-function authHeaders() {
-  const token = lsGetRaw(LS.TOKEN)
-  if (!token) return {}
-  return { Authorization: `Bearer ${token}` }
-}
 
 /**
  * @param {string} path 如 /api/personas
- * @param {RequestInit & { json?: any }} options
+ * @param {RequestInit & { json?: any, token?: string }} options
  */
 export async function apiFetch(path, options = {}) {
-  const { json, headers: extraHeaders, ...rest } = options
+  const { json, token, headers: extraHeaders, ...rest } = options
   const headers = {
     ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    ...authHeaders(),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...extraHeaders,
   }
   const res = await fetch(path, {
@@ -30,42 +22,29 @@ export async function apiFetch(path, options = {}) {
   return res
 }
 
-export async function apiGetJson(path) {
-  const res = await apiFetch(path)
-  if (!res.ok) throw new Error(`GET ${path} → ${res.status}`)
+export async function readApiError(response) {
+  const payload = await response.json().catch(() => null)
+  const detail = payload?.detail
+  const message = typeof detail === 'string' ? detail : detail?.message
+  return Object.assign(new Error(typeof message === 'string' && message ? message
+    : `请求失败（HTTP ${response.status}）`), {
+    status: response.status,
+    code: detail?.code,
+    retryable: detail?.retryable,
+    currentRevision: detail?.current_revision,
+  })
+}
+
+async function jsonRequest(path, options) {
+  const res = await apiFetch(path, options)
+  if (!res.ok) throw await readApiError(res)
   return res.json()
 }
 
-export async function apiPostJson(path, body) {
-  const res = await apiFetch(path, { method: 'POST', json: body })
-  if (!res.ok) {
-    let detail = `POST ${path} → ${res.status}`
-    try {
-      const j = await res.json()
-      if (j.detail) detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail)
-  }
-  const ct = res.headers.get('content-type') || ''
-  if (ct.includes('application/json')) return res.json()
-  return res
+export function apiGetJson(path, options) {
+  return jsonRequest(path, options)
 }
 
-export async function apiPutJson(path, body) {
-  const res = await apiFetch(path, { method: 'PUT', json: body })
-  if (!res.ok) {
-    let detail = `PUT ${path} → ${res.status}`
-    try {
-      const j = await res.json()
-      if (j.detail) detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail)
-  }
-  const ct = res.headers.get('content-type') || ''
-  if (ct.includes('application/json')) return res.json()
-  return res
+export function apiPutJson(path, body, options) {
+  return jsonRequest(path, { ...options, method: 'PUT', json: body })
 }

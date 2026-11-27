@@ -4,8 +4,7 @@
  */
 
 import { ref, computed } from 'vue'
-import { LS, lsGetRaw, lsSetRaw } from '../api/localStore.js'
-import { apiGetJson, apiPutJson } from '../api/client.js'
+import { apiPutJson } from '../api/client.js'
 
 const AVATAR_MIN = 1
 const AVATAR_MAX = 50
@@ -27,15 +26,17 @@ export function clampAvatarId(id) {
   return n
 }
 
-export function useProfile() {
-  const displayName = ref(lsGetRaw(LS.DISPLAY_NAME) || '我')
-  const avatarId = ref(clampAvatarId(lsGetRaw(LS.AVATAR_ID) || '1'))
+export function useProfile(workspace) {
+  const { scope, data, commit } = workspace
+  const displayName = computed(() => data.value.profile.display_name)
+  const avatarId = computed(() => data.value.profile.avatar_id)
   const profileOpen = ref(false)
   /** 编辑中的草稿（打开个人中心时复制） */
   const draftName = ref(displayName.value)
   const draftAvatarId = ref(avatarId.value)
   const profileBusy = ref(false)
   const profileError = ref('')
+  const profileWrites = new Map()
 
   const avatarSrc = computed(() => avatarUrl(avatarId.value))
   const draftAvatarSrc = computed(() => avatarUrl(draftAvatarId.value))
@@ -59,19 +60,12 @@ export function useProfile() {
     return catalog.value
   }
 
-  function saveLocal() {
-    lsSetRaw(LS.DISPLAY_NAME, displayName.value || '我')
-    lsSetRaw(LS.AVATAR_ID, String(avatarId.value))
-  }
-
   function applyProfile({ display_name, avatar_id }) {
-    if (display_name != null && String(display_name).trim()) {
-      displayName.value = String(display_name).trim().slice(0, NAME_MAX)
+    data.value.profile = {
+      display_name: String(display_name || '').trim().slice(0, NAME_MAX) || displayName.value,
+      avatar_id: avatar_id == null ? avatarId.value : clampAvatarId(avatar_id),
     }
-    if (avatar_id != null) {
-      avatarId.value = clampAvatarId(avatar_id)
-    }
-    saveLocal()
+    commit()
   }
 
   /** 登录后用服务端资料覆盖 */
@@ -83,8 +77,8 @@ export function useProfile() {
     })
   }
 
-  /** 登出：保留本机缓存的形象（可不重置） */
   function openProfile() {
+    if (!scope.value || profileBusy.value) return
     draftName.value = displayName.value
     draftAvatarId.value = avatarId.value
     profileError.value = ''
@@ -93,15 +87,21 @@ export function useProfile() {
   }
 
   function closeProfile() {
+    if (profileBusy.value) return
+    resetProfilePanel()
+  }
+
+  function resetProfilePanel() {
     profileOpen.value = false
     profileError.value = ''
     profileBusy.value = false
+    draftName.value = displayName.value
+    draftAvatarId.value = avatarId.value
   }
 
-  /**
-   * @param {{ isLoggedIn: boolean }} opts
-   */
-  async function saveProfile({ isLoggedIn }) {
+  async function saveProfile() {
+    const session = scope.value
+    if (!session || profileBusy.value) return false
     const name = (draftName.value || '').trim() || '我'
     if (name.length > NAME_MAX) {
       profileError.value = `名字最多 ${NAME_MAX} 字`
@@ -111,24 +111,33 @@ export function useProfile() {
     profileBusy.value = true
     profileError.value = ''
     try {
-      if (isLoggedIn) {
-        const prof = await apiPutJson('/api/me/profile', {
-          display_name: name,
-          avatar_id: aid,
+      if (session.token) {
+        const previous = profileWrites.get(session.key)
+        const write = Promise.resolve(previous).catch(() => {}).then(() => {
+          if (scope.value !== session) return null
+          return apiPutJson('/api/me/profile', {
+            display_name: name,
+            avatar_id: aid,
+          }, { token: session.token })
+        }).finally(() => {
+          if (profileWrites.get(session.key) === write) profileWrites.delete(session.key)
         })
+        profileWrites.set(session.key, write)
+        const prof = await write
+        if (!prof || scope.value !== session) return false
         applyProfile(prof)
       } else {
-        displayName.value = name.slice(0, NAME_MAX)
-        avatarId.value = aid
-        saveLocal()
+        applyProfile({ display_name: name, avatar_id: aid })
       }
-      closeProfile()
+      resetProfilePanel()
       return true
     } catch (e) {
-      profileError.value = e.message || '保存失败'
+      if (scope.value === session) {
+        profileError.value = e instanceof TypeError ? '连接失败，请检查网络后重试。' : e.message || '保存失败'
+      }
       return false
     } finally {
-      profileBusy.value = false
+      if (scope.value === session) profileBusy.value = false
     }
   }
 
@@ -149,6 +158,7 @@ export function useProfile() {
     loadCatalog,
     openProfile,
     closeProfile,
+    resetProfilePanel,
     saveProfile,
     hydrateFromUser,
     applyProfile,

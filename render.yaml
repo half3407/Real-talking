@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: half5210-real-talking
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: 'off'
+    healthCheckPath: /api/personas
+    domains:
+      - talk.half5210.me
+    envVars:
+      - key: AUTH_SECRET
+        generateValue: true

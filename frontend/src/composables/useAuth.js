@@ -1,46 +1,54 @@
-/**
- * 账号：注册 / 登录 / 登出 / token。
- * 游客模式：无 token，数据走 local repo。
- */
-
 import { ref, computed } from 'vue'
-import { LS, lsGetRaw, lsSetRaw, lsRemove, lsGetJson } from '../api/localStore.js'
-import { apiFetch, apiGetJson, apiPostJson } from '../api/client.js'
+import { LS, lsGetRaw, lsSetRaw, lsRemove } from '../api/localStore.js'
+import { apiFetch, apiGetJson } from '../api/client.js'
 
 export function useAuth() {
   const token = ref(lsGetRaw(LS.TOKEN) || '')
   const user = ref(null)
   const authOpen = ref(false)
-  /** login | register */
   const authMode = ref('login')
   const authUsername = ref('')
   const authPassword = ref('')
   const authError = ref('')
   const authBusy = ref(false)
-  /** 登录后是否弹出「导入本机数据」 */
-  const importPromptOpen = ref(false)
+  const restoreState = ref(token.value ? 'restoring' : 'guest')
+  const authStorageError = ref('')
+  let authRequest
 
   const isLoggedIn = computed(() => !!token.value && !!user.value)
 
-  function setToken(t) {
-    token.value = t || ''
-    if (t) lsSetRaw(LS.TOKEN, t)
-    else lsRemove(LS.TOKEN)
+  function saveToken() {
+    const ok = token.value ? lsSetRaw(LS.TOKEN, token.value) : lsRemove(LS.TOKEN)
+    authStorageError.value = ok ? '' : token.value
+      ? '浏览器无法记住登录，刷新后可能需要重新登录。'
+      : '浏览器无法清除登录凭据，刷新前请重试。'
   }
 
   async function refreshMe() {
-    if (!token.value) {
-      user.value = null
-      return null
-    }
+    if (!token.value || authRequest) return null
+    const request = new AbortController()
+    authRequest = request
+    restoreState.value = 'restoring'
     try {
-      const me = await apiGetJson('/api/auth/me')
+      const me = await apiGetJson('/api/auth/me', { token: token.value, signal: request.signal })
+      if (authRequest !== request) return null
+      if (!me?.id) throw new Error('账号资料格式有误')
       user.value = me
+      restoreState.value = 'verified'
       return me
-    } catch {
-      setToken('')
-      user.value = null
+    } catch (error) {
+      if (authRequest !== request) return null
+      if ([401, 403, 404].includes(error.status)) {
+        token.value = ''
+        user.value = null
+        saveToken()
+        restoreState.value = 'guest'
+      } else {
+        restoreState.value = 'failed'
+      }
       return null
+    } finally {
+      if (authRequest === request) authRequest = undefined
     }
   }
 
@@ -52,12 +60,16 @@ export function useAuth() {
   }
 
   function closeAuth() {
+    authRequest?.abort()
+    authRequest = undefined
     authOpen.value = false
     authError.value = ''
     authBusy.value = false
+    authPassword.value = ''
   }
 
   async function submitAuth() {
+    if (authRequest || token.value) return null
     authError.value = ''
     const username = authUsername.value.trim()
     const password = authPassword.value
@@ -69,83 +81,54 @@ export function useAuth() {
       authError.value = '密码至少 6 位'
       return null
     }
+
+    const request = new AbortController()
+    authRequest = request
     authBusy.value = true
     try {
-      const path =
-        authMode.value === 'register' ? '/api/auth/register' : '/api/auth/login'
+      const path = authMode.value === 'register' ? '/api/auth/register' : '/api/auth/login'
       const res = await apiFetch(path, {
         method: 'POST',
+        signal: request.signal,
         json: { username, password },
       })
       const data = await res.json().catch(() => ({}))
+      if (authRequest !== request) return null
       if (!res.ok) {
-        authError.value = data.detail || `失败 ${res.status}`
-        if (Array.isArray(data.detail)) {
-          authError.value = data.detail.map((d) => d.msg || d).join('; ')
-        }
+        authError.value = Array.isArray(data.detail)
+          ? data.detail.map((item) => item.msg).join('，')
+          : data.detail || `登录请求失败（HTTP ${res.status}）`
         return null
       }
-      setToken(data.access_token)
+      if (!data.access_token || !data.user?.id) throw new Error('账号资料格式有误')
+      token.value = data.access_token
+      saveToken()
       user.value = data.user
+      restoreState.value = 'verified'
+      authRequest = undefined
       closeAuth()
       return data
-    } catch (e) {
-      authError.value = e.message || '网络错误'
+    } catch (error) {
+      if (authRequest === request) {
+        authError.value = error instanceof TypeError ? '连接失败，请检查网络后重试。' : error.message
+      }
       return null
     } finally {
-      authBusy.value = false
+      if (authRequest === request) {
+        authRequest = undefined
+        authBusy.value = false
+      }
     }
   }
 
   function logout() {
-    setToken('')
+    closeAuth()
+    token.value = ''
+    saveToken()
     user.value = null
-    importPromptOpen.value = false
+    restoreState.value = 'guest'
   }
 
-  /** 本机是否有可导入的游客数据 */
-  function hasLocalGuestData() {
-    const conv = lsGetJson(LS.CONVERSATIONS, [])
-    const mem = lsGetJson(LS.MEMORY_ITEMS, [])
-    return (Array.isArray(conv) && conv.length > 0) || (Array.isArray(mem) && mem.length > 0)
-  }
-
-  /**
-   * 导入本机游客数据到当前账号
-   * @param {'merge'|'replace'} mode
-   */
-  async function importLocalData(mode = 'merge') {
-    const conversations = lsGetJson(LS.CONVERSATIONS, [])
-    const memory_items = lsGetJson(LS.MEMORY_ITEMS, [])
-    const memory_enabled = lsGetRaw(LS.MEMORY_ENABLED) === '1'
-    const data = await apiPostJson('/api/me/import-local', {
-      conversations: Array.isArray(conversations) ? conversations : [],
-      memory_items: Array.isArray(memory_items) ? memory_items : [],
-      memory_enabled,
-      mode,
-    })
-    importPromptOpen.value = false
-    return data
-  }
-
-  return {
-    token,
-    user,
-    isLoggedIn,
-    authOpen,
-    authMode,
-    authUsername,
-    authPassword,
-    authError,
-    authBusy,
-    importPromptOpen,
-    openAuth,
-    closeAuth,
-    submitAuth,
-    logout,
-    refreshMe,
-    hasLocalGuestData,
-    importLocalData,
-    setToken,
-  }
+  return { token, user, isLoggedIn, authOpen, authMode, authUsername, authPassword, authError,
+    authBusy, restoreState, authStorageError, openAuth, closeAuth, submitAuth, logout, refreshMe, saveToken }
 }

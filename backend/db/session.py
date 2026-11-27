@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from contextlib import contextmanager
+from typing import Literal
 
 _BACKEND_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _DATA_DIR = os.path.join(_BACKEND_ROOT, "data")
@@ -17,6 +18,8 @@ def init_db() -> None:
     with get_connection() as conn:
         conn.executescript(
             """
+            BEGIN IMMEDIATE;
+
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL UNIQUE,
@@ -24,7 +27,8 @@ def init_db() -> None:
                 display_name TEXT NOT NULL DEFAULT '',
                 avatar_id INTEGER NOT NULL DEFAULT 1,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                workspace_revision INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS conversations (
@@ -65,9 +69,26 @@ def init_db() -> None:
                 memory_enabled INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (user_id) REFERENCES users(id)
             );
+
+            CREATE TABLE IF NOT EXISTS workspace_mutations (
+                user_id TEXT NOT NULL REFERENCES users(id),
+                mutation_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                PRIMARY KEY (user_id, mutation_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS workspace_import_ids (
+                user_id TEXT NOT NULL REFERENCES users(id),
+                kind TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                PRIMARY KEY (user_id, kind, source_id),
+                UNIQUE (kind, target_id)
+            );
             """
         )
-        # 已有库迁移：补 display_name / avatar_id
+        # Keep older account records and start their workspace revisions at 0.
         cols = {
             row[1]
             for row in conn.execute("PRAGMA table_info(users)").fetchall()
@@ -80,13 +101,21 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE users ADD COLUMN avatar_id INTEGER NOT NULL DEFAULT 1"
             )
+        if "workspace_revision" not in cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN workspace_revision INTEGER NOT NULL DEFAULT 0"
+            )
 
 
 @contextmanager
-def get_connection():
+def get_connection(transaction: Literal["read", "write"] | None = None):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
+        if transaction == "read":
+            conn.execute("BEGIN")
+        elif transaction == "write":
+            conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:

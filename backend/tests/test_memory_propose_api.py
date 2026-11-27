@@ -4,6 +4,45 @@ POST /api/memory/propose 集成测：开关 / 空输入 / mock 抽取。
 不调用真实大模型。
 """
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+
+def test_propose_failed_model_request_can_retry_the_same_segment(client, monkeypatch):
+    model_client = MagicMock()
+    model_client.__enter__.return_value = model_client
+    model_client.chat.completions.create.side_effect = [
+        RuntimeError("synthetic upstream failure with secret-fixture"),
+        SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="[]"))]),
+    ]
+    monkeypatch.setattr("routers.memory_routes.new_model_client", lambda *_args: model_client)
+
+    def unexpected_dedupe(*_args):
+        raise AssertionError("Empty or failed extraction must skip embedding and deduplication")
+
+    monkeypatch.setattr("routers.memory_routes.filter_candidates", unexpected_dedupe)
+    body = {
+        "api_key": "fake-key",
+        "memory_enabled": True,
+        "user_text": "模拟用户原文",
+        "segment_hash": "retry-same-segment",
+    }
+    failed = client.post("/api/memory/propose", json=body)
+    assert failed.status_code == 502
+    assert failed.json()["detail"] == {
+        "code": "UPSTREAM_UNAVAILABLE",
+        "message": "记忆提取暂不可用，请重试。",
+        "retryable": True,
+    }
+    assert "secret-fixture" not in failed.text
+
+    retried = client.post("/api/memory/propose", json=body)
+    assert retried.status_code == 200
+    assert retried.json()["ok"] is True
+    assert retried.json()["proposed"] == []
+    assert retried.json()["segment_hash"] == body["segment_hash"]
+    assert model_client.chat.completions.create.call_count == 2
+
 
 def test_propose_disabled_skips_llm(client, monkeypatch):
     called = {"n": 0}
